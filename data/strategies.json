@@ -832,6 +832,126 @@
      "sharpe": 0.51
     }
    }
+  },
+  {
+   "id": "tm-001",
+   "kind": "allocation",
+   "model": "qld-gld-breadth-v1",
+   "spec_version": "1.0",
+   "status": "educational",
+   "category": "dynamic-allocation",
+   "name": {
+    "ja": "TM-001｜QLD＋金＋Market Breadth",
+    "en": "TM-001 | QLD + Gold + Market Breadth"
+   },
+   "question": {
+    "ja": "QLDと金を半分ずつ持つ場合と比べて、市場の広がりが弱い週にQLDの半分を短期国債ETFへ移すと、最大下落率は小さくなるか。その代わりに、どれだけ上昇を取り逃すか。",
+    "en": "Does shifting half the QLD allocation into Treasury bills when market breadth weakens reduce drawdowns versus a weekly 50/50 QLD–GLD mix? How much upside does it give up?"
+   },
+   "skills": [
+    "market-breadth-analyzer",
+    "backtest-expert"
+   ],
+   "symbols": [
+    "QLD",
+    "GLD",
+    "BIL"
+   ],
+   "symbol_notes": {
+    "ja": {
+     "QLD": "ナスダック100の日々の値動きの2倍を目指すETF",
+     "GLD": "金",
+     "BIL": "短期国債（1〜3か月）"
+    },
+    "en": {
+     "QLD": "ETF aiming for 2x the daily move of the Nasdaq-100",
+     "GLD": "Gold",
+     "BIL": "Treasury bills (1–3 months)"
+    }
+   },
+   "data": [
+    "daily",
+    "dividends",
+    "breadth"
+   ],
+   "dividends_required": [
+    "BIL"
+   ],
+   "allocation": {
+    "indicator": "b200",
+    "risk_on_min": 55,
+    "risk_off_max": 45,
+    "first_midband": "risk_off",
+    "states": {
+     "risk_on": {
+      "QLD": 0.5,
+      "GLD": 0.5,
+      "BIL": 0
+     },
+     "risk_off": {
+      "QLD": 0.25,
+      "GLD": 0.5,
+      "BIL": 0.25
+     }
+    },
+    "frequency": "weekly",
+    "decide": "last_trading_day_of_week_close",
+    "fill": "next_trading_day_open",
+    "rebalance_every_week": true,
+    "missing_observation": "keep_state_skip_rebalance"
+   },
+   "control": {
+    "name": {
+     "ja": "QLD 50%／GLD 50%（毎週固定）",
+     "en": "QLD 50% / GLD 50% (weekly fixed)"
+    },
+    "weights": {
+     "QLD": 0.5,
+     "GLD": 0.5,
+     "BIL": 0
+    }
+   },
+   "benchmark": {
+    "symbol": "QQQ",
+    "optional": true,
+    "kind": "buy_and_hold"
+   },
+   "preset": {
+    "capital": 100000,
+    "cost_bps": 5,
+    "fractional_shares": true,
+    "borrowing": false,
+    "short": false,
+    "cash_interest": 0,
+    "tax": false,
+    "dividends": "reinvest_same_etf_at_ex_date_close"
+   },
+   "rule_text": {
+    "ja": "毎週の最終取引日の引け後に、S&P 500 のうち 200 日線より上にある銘柄の割合（Breadth 200）を見る。55% 以上なら通常（QLD 50／GLD 50／BIL 0）、45% 以下なら防御（QLD 25／GLD 50／BIL 25）、その間なら前回の状態のまま。翌週最初の取引日の始値で、状態が変わらない週も含めて毎週その配分へ戻す。",
+    "en": "After the close on the last trading day of each week, read Breadth 200 (the share of S&P 500 stocks above their 200-day average). At 55% or more: Risk On (QLD 50 / GLD 50 / BIL 0). At 45% or less: Risk Off (QLD 25 / GLD 50 / BIL 25). In between: keep the previous state. At the next week's first open, trade back to that mix every week, even when the state is unchanged."
+   },
+   "pitfalls": {
+    "ja": [
+     "下げが浅くなっても、平均の QLD 比率が低かっただけかもしれません。タイミングが優れていたとは言い切れません。",
+     "QLD は毎日の値動きの 2 倍を目指すため、何日も続くと元の指数の 2 倍にはなりません。上下を繰り返すと目減りします（経路依存）。",
+     "株と金が同時に下がる局面では、金を持っていても下げは防げません。",
+     "防御に切り替えた直後に急反発すると、その上昇を取り逃します。",
+     "Breadth は今の S&P 500 構成銘柄から計算しているため、生存者バイアスと先読みの偏りがあります。過去の値が後から改訂されることもあります。",
+     "週末の値が翌週の寄り付きまでに手に入ったと仮定しています。データにはその公開時刻の記録がありません。"
+    ],
+    "en": [
+     "A shallower drawdown may only reflect a lower average QLD weight. It does not prove the timing adds value.",
+     "QLD aims for 2x the daily move, so over many days it does not return 2x the index; back-and-forth markets erode it (path dependence).",
+     "When stocks and gold fall together, holding gold does not prevent the drawdown.",
+     "If the market rebounds sharply right after a switch to Risk Off, the strategy misses part of that rebound.",
+     "Breadth is computed from today's S&P 500 members, so it carries survivorship and look-ahead bias, and past values may be revised.",
+     "We assume each week-end value was available before the next week's open; the data does not record when it was published."
+    ]
+   },
+   "source": {
+    "ja": "TraderMonty Lab の公開教育用モデル（仕様 1.0）。このカードに書いたルールだけで構成しています。",
+    "en": "TraderMonty Lab public educational model (spec 1.0), built only from the rules written on this card."
+   }
   }
  ]
 }

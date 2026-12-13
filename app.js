@@ -1629,14 +1629,23 @@ const CARDS = { data: null, loading: null, filter: "all", open: null, live: new 
 function cardsLoad() {
   if (CARDS.data) return Promise.resolve(CARDS.data);
   if (!CARDS.loading) CARDS.loading = fetch("data/strategies.json").then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then((d) => { CARDS.data = (d.cards || []).filter((c) => c && c.id && c.rule && !RULES.check(c.rule).length).map((c) => ({ ...c, origin: "official" })); $("#n-cards").textContent = CARDS.data.length + state.mycards.length; return CARDS.data; })
+    .then((d) => { CARDS.data = (d.cards || []).filter(cardValid).map((c) => ({ ...c, origin: "official" })); $("#n-cards").textContent = CARDS.data.length + state.mycards.length; return CARDS.data; })
     .catch((e) => { CARDS.loading = null; throw e; });
   return CARDS.loading;
 }
+// Single-symbol cards need a rule the rule engine accepts. Allocation cards (kind "allocation") are checked by their
+// own model validator; they never get a placeholder rule. Older cards have no "kind".
+const isAlloc = (c) => !!c && c.kind === "allocation";
+function cardValid(c) {
+  if (!c || !c.id) return false;
+  if (isAlloc(c)) { const e = window.ALLOC ? ALLOC.validateModel(c) : ["alloc.js missing"]; if (e.length) console.warn("card", c.id, e); return !e.length; }
+  return !!c.rule && !RULES.check(c.rule).length;
+}
 const L = (o) => (o && typeof o === "object" ? (I18N.lang === "en" ? o.en || o.ja : o.ja || o.en) || "" : o || "");
-const CSTAT = { hypothesis: ["", "仮説", "Hypothesis"], backtested: ["pr", "検証済み", "Backtested"], rejected: ["ng", "見送り", "Rejected"] };
+const CSTAT = { educational: ["wn", "教育用・検証前", "Educational · Untested"], hypothesis: ["", "仮説", "Hypothesis"], backtested: ["pr", "検証済み", "Backtested"], rejected: ["ng", "見送り", "Rejected"] };
 const statusBadge = (st) => { const x = CSTAT[st] || CSTAT.hypothesis; return `<span class="badge ${x[0]}">${I18N.lang === "en" ? x[2] : x[1]}</span>`; };
 function cardParams(c) {
+  if (isAlloc(c)) return null;
   const s = state.series[c.symbol]; if (!s) return null;
   const last = s.date[s.date.length - 1], pr = c.period || {};
   let from = pr.from || s.date[0];
@@ -1652,7 +1661,7 @@ function cardNeed(c) {
   return "";
 }
 function cardRun(c) {
-  if (cardNeed(c)) return null;
+  if (isAlloc(c) || cardNeed(c)) return null;
   const s = state.series[c.symbol], key = c.id + "|" + s.date.length + "|" + s.date[s.date.length - 1] + "|" + (state.breadth ? state.breadth.dates.length : 0);
   if (CARDS.live.has(key)) return CARDS.live.get(key);
   const p = cardParams(c); if (!p) return null;
@@ -1676,6 +1685,7 @@ function cardChecks(c, m, mb) {
   }).filter(Boolean);
 }
 function cardNums(c) {
+  if (isAlloc(c)) return null; // allocation cards have no single-symbol numbers; they run in Portfolio
   const r = cardRun(c);
   if (r) return { src: "live", m: { cagr: r.m.cagr, mdd: r.m.mdd, ntr: r.m.ntr, sharpe: r.m.sharpe, exposure: r.res.exposure, years: (Date.parse(r.res.dates[r.res.dates.length - 1]) - Date.parse(r.res.dates[0])) / 864e5 / 365.25 }, mb: { cagr: r.mb.cagr, mdd: r.mb.mdd, sharpe: r.mb.sharpe }, period: [r.res.dates[0], r.res.dates[r.res.dates.length - 1]] };
   const e = c.evidence; if (!e) return null;
@@ -1686,7 +1696,7 @@ function renderCards() {
   if (!CARDS.data) { root.innerHTML = `<p class="help">${en ? "Loading strategy cards…" : "戦略カードを読み込んでいます…"}</p>`; cardsLoad().then(renderCards).catch((e) => { root.innerHTML = `<p class="err">${esc(String(e.message || e))}</p>`; }); return; }
   if (CARDS.open === "new") { root.innerHTML = mycComposer(); return; }
   const c = CARDS.open && cardById(CARDS.open);
-  root.innerHTML = c ? cardDetail(c) : cardList();
+  root.innerHTML = c ? (isAlloc(c) ? tmCardDetail(c) : cardDetail(c)) : cardList();
 }
 function cardList() {
   const en = I18N.lang === "en", f = CARDS.filter, og = CARDS.origin || "all";
@@ -1694,12 +1704,12 @@ function cardList() {
   const cnt = (st) => all.filter((x) => st === "all" || x.status === st).length;
   const ogn = (k) => allCards().filter((x) => k === "all" || (k === "mine" ? isMine(x) : !isMine(x))).length;
   const ogf = [["all", "すべて", "All"], ["official", "公式", "Official"], ["mine", "マイカード", "My cards"]].map(([k, j, e]) => `<button type="button" data-co="${k}" aria-pressed="${og === k}">${en ? e : j}<span class="n">${ogn(k)}</span></button>`).join("") + `<button type="button" data-cfav aria-pressed="${!!CARDS.fav}">★ ${en ? "Favorites" : "お気に入り"}<span class="n">${allCards().filter((x) => x.favorite).length}</span></button>`;
-  const fl = [["all", "すべて", "All"], ["hypothesis", "仮説", "Hypothesis"], ["backtested", "検証済み", "Backtested"], ["rejected", "見送り", "Rejected"]].map(([k, j, e]) => `<button type="button" data-cf="${k}" aria-pressed="${f === k}">${en ? e : j}<span class="n">${cnt(k)}</span></button>`).join("");
+  const fl = [["all", "すべて", "All"], ["educational", "教育用", "Educational"], ["hypothesis", "仮説", "Hypothesis"], ["backtested", "検証済み", "Backtested"], ["rejected", "見送り", "Rejected"]].filter(([k]) => k !== "educational" || cnt(k)).map(([k, j, e]) => `<button type="button" data-cf="${k}" aria-pressed="${f === k}">${en ? e : j}<span class="n">${cnt(k)}</span></button>`).join("");
   const list = all.filter((x) => f === "all" || x.status === f);
   const tile = (c) => {
     const n = cardNums(c), lab = (j, e) => (en ? e : j);
-    const nums = n ? `<div class="cnum"><div><small>CAGR</small><b class="${cls(n.m.cagr)}">${sgnPct(n.m.cagr)}</b><small>${lab("買い持ち", "B&H")} ${sgnPct(n.mb.cagr)}</small></div><div><small>${lab("最大下落", "Max DD")}</small><b>${fmtPct(n.m.mdd)}</b><small>${lab("買い持ち", "B&H")} ${fmtPct(n.mb.mdd)}</small></div><div><small>${lab("取引", "Trades")}</small><b>${n.m.ntr ?? n.m.trades}</b><small>${n.src === "live" ? lab("あなたのデータ", "your data") : lab("カードの記録", "card record")}</small></div></div>` : `<div class="cnone">${lab("まだ数字はありません。開くと、このブラウザのデータで計算します。", "No numbers yet. Open it to compute with the data in this browser.")}</div>`;
-    return `<button type="button" class="ccard${isMine(c) ? " mine" : ""}" data-card="${esc(c.id)}"><div class="ctags">${c.favorite ? `<span class="badge fav" aria-label="${en ? "Favorite" : "お気に入り"}">★</span>` : ""}${isMine(c) ? `<span class="badge my">${en ? "My card" : "マイカード"}</span>` : `<span class="badge">${en ? "Official" : "公式"}</span>`}${statusBadge(c.status)}<span class="badge">${esc(c.symbol)}</span>${(c.data || []).includes("breadth") ? `<span class="badge">${en ? "Breadth" : "ブレドス"}</span>` : ""}</div><h2>${esc(L(c.name))}</h2><p>${esc(L(c.question))}</p>${nums}</button>`;
+    const nums = isAlloc(c) ? `<div class="cnone">${lab("配分を週ごとに切り替えるカードです。「ポートフォリオで検証」で、あなたの用意したデータで計算します。", "Switches the mix week by week. Use “Test in Portfolio” to compute it with data you provide.")}</div>` : n ? `<div class="cnum"><div><small>CAGR</small><b class="${cls(n.m.cagr)}">${sgnPct(n.m.cagr)}</b><small>${lab("買い持ち", "B&H")} ${sgnPct(n.mb.cagr)}</small></div><div><small>${lab("最大下落", "Max DD")}</small><b>${fmtPct(n.m.mdd)}</b><small>${lab("買い持ち", "B&H")} ${fmtPct(n.mb.mdd)}</small></div><div><small>${lab("取引", "Trades")}</small><b>${n.m.ntr ?? n.m.trades}</b><small>${n.src === "live" ? lab("あなたのデータ", "your data") : lab("カードの記録", "card record")}</small></div></div>` : `<div class="cnone">${lab("まだ数字はありません。開くと、このブラウザのデータで計算します。", "No numbers yet. Open it to compute with the data in this browser.")}</div>`;
+    return `<button type="button" class="ccard${isMine(c) ? " mine" : ""}" data-card="${esc(c.id)}"><div class="ctags">${c.favorite ? `<span class="badge fav" aria-label="${en ? "Favorite" : "お気に入り"}">★</span>` : ""}${isMine(c) ? `<span class="badge my">${en ? "My card" : "マイカード"}</span>` : `<span class="badge">${en ? "Official" : "公式"}</span>`}${statusBadge(c.status)}${isAlloc(c) ? `<span class="badge">${en ? "Dynamic allocation" : "動的資産配分"}</span>${c.symbols.map((x) => `<span class="badge">${esc(x)}</span>`).join("")}` : `<span class="badge">${esc(c.symbol)}</span>`}${(c.data || []).includes("breadth") ? `<span class="badge">${en ? "Breadth" : "ブレドス"}</span>` : ""}</div><h2>${esc(L(c.name))}</h2><p>${esc(L(c.question))}</p>${nums}</button>`;
   };
   return `<div class="ch"><h1>${en ? "Strategy cards" : "戦略カード"}</h1><p>${en ? "Every strategy in the same format: the question it asks, the rule, and the test that rejects it, decided before looking at results. Open a card to compute it with the prices in this browser." : "どの戦略も同じ形で並べます。何を確かめたいか、ルール、そして結果を見る前に決めた「見送りの条件」です。開くと、このブラウザにある株価でその場で計算します。"}</p></div><div class="cacts"><button type="button" class="b p" data-myc-new>＋ ${en ? "Make a card with Claude" : "Claude と作る"}</button><button type="button" class="b" data-myc-imp>${en ? "Import cards (JSON)" : "カードを読み込む（JSON）"}</button>${state.mycards.length ? `<button type="button" class="b g" data-myc-exp>${en ? "Export my cards" : "マイカードを書き出す"}</button>` : ""}<input type="file" id="myc-file" accept=".json,application/json" hidden></div><div class="cflt" role="group" aria-label="${en ? "Filter by origin" : "種類で絞る"}">${ogf}</div><div class="cflt" role="group" aria-label="${en ? "Filter by status" : "状態で絞る"}">${fl}</div><div class="cgrid">${list.map(tile).join("") || `<p class="help">${og === "mine" && !state.mycards.length ? (en ? "No cards of your own yet. Press “Make a card with Claude”, or use “Make a card” on a saved rule in the Strategy builder." : "まだ自分のカードはありません。「Claude と作る」を押すか、戦略ビルダーで保存したルールの「カードにする」から作れます。") : en ? "No cards in this group." : "この分類のカードはありません。"}</p>`}</div>`;
 }
@@ -1740,12 +1750,13 @@ $("#cards-root").addEventListener("click", (e) => {
   if (t.closest("[data-card-back]")) { CARDS.open = null; if (MYC.draft && !state.mycards.some((x) => x.id === MYC.draft.id)) { /* keep the unsaved draft until replaced */ } renderCards(); return; }
   const get = (a) => cardById(t.closest(`[${a}]`).getAttribute(a));
   if (t.closest("[data-card-bt]")) {
-    const c = get("data-card-bt"), p = cardParams(c);
+    const c = get("data-card-bt"); if (isAlloc(c)) return;
+    const p = cardParams(c);
     if (!p) { toast(cardNeed(c)); return; }
     cardToDraft(c); applyParams({ ...p, strat: "custom:draft", bench: c.symbol === "SPY" ? "" : "SPY" });
     showView($("#t-bt")); rerun(); window.scrollTo({ top: 0 }); return;
   }
-  if (t.closest("[data-card-build]")) { const c = get("data-card-build"); cardToDraft(c); setRecipe(null); $("#rule-text").value = L(c.rule_text); $("#strat").value = "custom:draft"; updateStratUI(); showView($("#t-build")); window.scrollTo({ top: 0 }); return; }
+  if (t.closest("[data-card-build]")) { const c = get("data-card-build"); if (isAlloc(c)) return; cardToDraft(c); setRecipe(null); $("#rule-text").value = L(c.rule_text); $("#strat").value = "custom:draft"; updateStratUI(); showView($("#t-build")); window.scrollTo({ top: 0 }); return; }
   if (t.closest("[data-card-json]")) { const c = get("data-card-json"); offerFile(`strategy-card-${c.id}.json`, JSON.stringify({ schema: "tml-strategy-card/1", cards: [c] }, null, 1), "application/json"); }
 });
 document.addEventListener("langchange", () => { if (!$("#v-cards").hidden) renderCards(); });
@@ -1762,7 +1773,7 @@ const pfSave = () => { try { localStorage.setItem(PF_KEY, JSON.stringify(PF.cfg)
 function pfRule(cfg) {
   const src = cfg.timing && cfg.timing.src;
   if (!src) return null;
-  if (src.startsWith("card:")) { const c = CARDS.data && CARDS.data.find((x) => x.id === src.slice(5)); return c ? { rule: c.rule, name: L(c.name) } : null; }
+  if (src.startsWith("card:")) { const c = CARDS.data && CARDS.data.find((x) => x.id === src.slice(5) && !isAlloc(x)); return c ? { rule: c.rule, name: L(c.name) } : null; }
   if (src.startsWith("rule:")) { const o = state.rules.find((x) => x.id === src); return o ? { rule: o.rule, name: o.name } : null; }
   return null;
 }
@@ -1845,6 +1856,7 @@ function pfSymOpts(cur) {
 }
 function renderPf() {
   const root = $("#pf-root"); if (!root) return;
+  if (PF.mode === "tm") { tmRenderPf(root); return; }
   const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), c = PF.cfg;
   const tot = c.legs.reduce((a, l) => a + (+l.w || 0), 0);
   const missing = c.legs.map((l) => l.sym).filter((x) => x && !state.series[x]);
@@ -1868,7 +1880,7 @@ function renderPf() {
    <fieldset class="fld"><legend>${lab("リバランス", "Rebalance")}</legend>${seg("pf-rebal", c.rebal, [["none", lab("しない", "Never")], ["month", lab("毎月", "Monthly")], ["quarter", lab("四半期", "Quarterly")], ["year", lab("毎年", "Yearly")]])}<p class="help">${lab("期間の最終営業日の終値で、決めた比率に戻します。", "At the last close of each period, trade back to the target weights.")}</p></fieldset>
    <fieldset class="fld"><legend>${lab("配当", "Dividends")}</legend>${seg("pf-reinv", c.reinvest ? "1" : "0", [["1", lab("再投資する", "Reinvest")], ["0", lab("受け取る", "Take as cash")]])}<p class="help">${lab("「受け取る」は、配当をポートフォリオの外に出します。評価額には含めず、受け取った額として集計します。", "“Take as cash” moves dividends out of the portfolio: they are counted as income, not in the value.")}</p></fieldset>
    <fieldset class="fld"><legend>${lab("タイミングの戦略（任意）", "Timing rule (optional)")}</legend>
-    <select id="pf-tm" class="in"><option value="">${lab("なし（いつも保有）", "None (always invested)")}</option>${(CARDS.data || []).length ? `<optgroup label="${lab("戦略カード", "Strategy cards")}">${CARDS.data.map((x) => `<option value="card:${esc(x.id)}"${tsrc === "card:" + x.id ? " selected" : ""}>${esc(L(x.name))}</option>`).join("")}</optgroup>` : ""}${state.rules.length ? `<optgroup label="${lab("保存したルール", "Saved rules")}">${state.rules.map((x) => `<option value="${esc(x.id)}"${tsrc === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</optgroup>` : ""}</select>
+    <select id="pf-tm" class="in"><option value="">${lab("なし（いつも保有）", "None (always invested)")}</option>${(CARDS.data || []).some((x) => !isAlloc(x)) ? `<optgroup label="${lab("戦略カード", "Strategy cards")}">${CARDS.data.filter((x) => !isAlloc(x)).map((x) => `<option value="card:${esc(x.id)}"${tsrc === "card:" + x.id ? " selected" : ""}>${esc(L(x.name))}</option>`).join("")}</optgroup>` : ""}${state.rules.length ? `<optgroup label="${lab("保存したルール", "Saved rules")}">${state.rules.map((x) => `<option value="${esc(x.id)}"${tsrc === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</optgroup>` : ""}</select>
     ${tsrc ? `<div class="row2"><div class="fld"><label for="pf-sig">${lab("信号に使う銘柄", "Signal from")}</label><select id="pf-sig" class="in m"><option value="">${lab("各銘柄それぞれ", "Each holding itself")}</option>${pfSymOpts(c.timing.sigSym || "")}</select></div><div class="fld"><label for="pf-cash">${lab("現金の金利（年 %）", "Cash yield (% a year)")}</label><input id="pf-cash" type="number" min="0" max="20" step="0.1" value="${c.cashRate || 0}" inputmode="decimal"></div></div>
     <p class="help">${lab("条件を外れた銘柄の分だけ現金にし、条件に戻ったら買い戻します。終値で判定し、翌営業日の終値で売買します。", "A holding whose rule says out moves to cash and is bought back when the rule says in. Signals on the close, trades at the next close.")}</p>
     ${tmNeedsBr ? `<div class="pfneed"><p>${lab("この戦略はブレドスを使います。", "This rule uses market breadth.")}</p><button type="button" class="b sm" data-br-fetch>${lab("最新のブレドスを取り込む", "Fetch the latest breadth")}</button></div>` : ""}` : ""}
@@ -1922,6 +1934,7 @@ function pfShow(x) {
   });
 }
 function pfRead() {
+  if (PF.mode === "tm") return; // the TM-001 form has its own fields (tmRead); never touch the manual settings from it
   const c = PF.cfg;
   $$("[data-pf-sym]").forEach((i) => (c.legs[+i.dataset.pfSym].sym = i.value.trim().toUpperCase()));
   $$("[data-pf-w]").forEach((i) => (c.legs[+i.dataset.pfW].w = Math.max(0, Math.min(100, parseFloat(i.value) || 0))));
@@ -2324,7 +2337,7 @@ function mycClick(t) {
     mycDo(async () => { MYC.draft = await mycMakeCard(ask, base, null); MYC.draft.id = base.saved ? "card:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : base.id; CARDS.open = MYC.draft.id; CARDS.live.clear(); }, en ? "Claude is revising the card…" : "Claude がカードを直しています…"); return true;
   }
   if (t.closest("[data-myc-fork]")) {
-    const o = cardById(val("data-myc-fork")); if (!o) return true;
+    const o = cardById(val("data-myc-fork")); if (!o || isAlloc(o)) return true;
     mycSkills().then(() => { const c = normCard({ ...JSON.parse(JSON.stringify(o)), source: { ja: `公式カード「${o.name.ja}」から作成`, en: `Based on the official card “${o.name.en}”` } }, null); c.parent_id = o.id; MYC.draft = c; CARDS.open = c.id; renderCards(); window.scrollTo({ top: 0 }); });
     return true;
   }
@@ -2337,7 +2350,208 @@ $("#cards-root").addEventListener("change", (e) => {
   const st = e.target.closest("[data-myc-status]"); if (st) { const c = cardById(st.dataset.mycStatus); if (c) { c.status = st.value; mycSave(c).then(renderCards); } }
 });
 $("#rule-card").addEventListener("click", () => { const o = currentRule(); if (o) mycFromRule(o); });
-if (/[?&]debug\b/.test(location.search)) window.__lab = { state, run, vsBhNotes, benchLag, pfRun, divState, metrics, loadDividends, pfAsSymbol, cardRun, cardsLoad, CARDS, PF, pfBacktest };
+// ---------- allocation cards (TM-001): weekly target mixes from market breadth, filled at the next week's first open ----------
+// The card's machine-readable definition (data/strategies.json) drives both the table shown here and alloc.js.
+// Prices and dividends come only from this browser (the user's own fetches); nothing is bundled or saved into cards.
+const TM_KEY = "cts-tm";
+PF.mode = "manual"; PF.tmCard = "tm-001"; PF.tmLast = null;
+PF.tm = (() => { try { const v = JSON.parse(localStorage.getItem(TM_KEY)); if (v && typeof v === "object") return v; } catch { } return null; })();
+const tmCard = () => (CARDS.data || []).find((x) => x.id === PF.tmCard && isAlloc(x)) || null;
+function tmCfg(c) {
+  const pr = c.preset || {};
+  if (!PF.tm || PF.tm.card !== c.id) PF.tm = { card: c.id, cap: pr.capital || 100000, cost: pr.cost_bps ?? 5, from: "", to: "", bench: true };
+  return PF.tm;
+}
+const tmSave = () => { try { localStorage.setItem(TM_KEY, JSON.stringify(PF.tm)); } catch { } };
+const tmW = (w, syms) => syms.map((s) => `${s} ${Math.round(w[s] * 100)}`).join(" / ");
+function tmRuleTable(c, en) {
+  const a = c.allocation, lab = (j, e) => (en ? e : j), syms = c.symbols;
+  const row = (name, when, w) => `<tr><th scope="row">${name}</th><td>${when}</td>${syms.map((s) => `<td class="n">${w ? Math.round(w[s] * 100) + "%" : lab("前回", "previous")}</td>`).join("")}</tr>`;
+  return `<div class="tbox"><table class="yr tmrule"><thead><tr><th scope="col">${lab("状態", "State")}</th><th scope="col">${lab("週末の判定（Breadth 200）", "Week-end check (Breadth 200)")}</th>${syms.map((s) => `<th scope="col">${esc(s)}</th>`).join("")}</tr></thead><tbody>
+   ${row(lab("通常", "Risk On"), lab(`${a.risk_on_min}% 以上`, `${a.risk_on_min}% or more`), a.states.risk_on)}
+   ${row(lab("防御", "Risk Off"), lab(`${a.risk_off_max}% 以下`, `${a.risk_off_max}% or less`), a.states.risk_off)}
+   ${row(lab("継続", "Keep"), lab(`${a.risk_off_max}% 超、${a.risk_on_min}% 未満`, `above ${a.risk_off_max}%, below ${a.risk_on_min}%`), null)}
+  </tbody></table></div>`;
+}
+// Narrow version for the settings column: one line per state.
+function tmRuleList(c, en) {
+  const a = c.allocation, lab = (j, e) => (en ? e : j), w = (x) => c.symbols.map((s) => `${esc(s)} ${Math.round(x[s] * 100)}`).join(" / ");
+  return `<ul class="tmrl"><li><b>${lab("通常", "Risk On")}</b><span>${lab(`Breadth 200 が ${a.risk_on_min}% 以上`, `Breadth 200 ≥ ${a.risk_on_min}%`)}</span><span class="w">${w(a.states.risk_on)}</span></li><li><b>${lab("防御", "Risk Off")}</b><span>${lab(`${a.risk_off_max}% 以下`, `≤ ${a.risk_off_max}%`)}</span><span class="w">${w(a.states.risk_off)}</span></li><li><b>${lab("継続", "Keep")}</b><span>${lab("その間", "in between")}</span><span class="w">${lab("前回の配分", "previous mix")}</span></li></ul>`;
+}
+function tmCardDetail(c) {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), pr = c.preset || {}, notes = L(c.symbol_notes) || {};
+  return `<div class="cdet">
+   <button type="button" class="b g back" data-card-back>← ${lab("戦略カードの一覧", "All strategy cards")}</button>
+   <div class="cdh"><div class="ctags">${statusBadge(c.status)}<span class="badge">${lab("動的資産配分", "Dynamic allocation")}</span>${c.symbols.map((x) => `<span class="badge">${esc(x)}</span>`).join("")}<span class="badge">${lab("仕様", "Spec")} ${esc(c.spec_version)}</span>${(c.skills || []).map((x) => `<a class="badge" href="${skillUrl(x)}" target="_blank" rel="noopener">${esc(x)}</a>`).join("")}</div><h1>${esc(L(c.name))}</h1><p>${esc(L(c.question))}</p>${c.source ? `<p class="cnote">${lab("出典：", "Source: ")}${esc(L(c.source))}</p>` : ""}</div>
+   <div class="cacts"><button type="button" class="b p" data-tm-open="${esc(c.id)}">${lab("ポートフォリオで検証", "Test in Portfolio")}</button><button type="button" class="b g" data-card-json="${esc(c.id)}">${lab("カードを JSON で書き出す", "Export card as JSON")}</button></div>
+   <section class="cbox"><h2>${lab("配分のルール", "Allocation rule")}</h2>${tmRuleTable(c, en)}<p>${esc(L(c.rule_text))}</p>
+    <ul class="cnote">${c.symbols.map((s) => `<li><b>${esc(s)}</b>：${esc(notes[s] || "")}</li>`).join("")}</ul></section>
+   <div class="cgrid2">
+    <section class="cbox"><h2>${lab("比べる相手", "Compared with")}</h2><ul><li>${esc(L(c.control.name))}${lab("：必ず比べる対照。同じ寄り付きで毎週同じ比率に戻し、Breadth は使いません。", ": the required control. Rebalanced to the same mix at the same weekly opens, without breadth.")}</li><li>${lab(`${esc(c.benchmark.symbol)} の買い持ち（任意）：初日の始値で買い、配当を再投資。データがなければこの系列だけ省きます。`, `${esc(c.benchmark.symbol)} buy and hold (optional): bought at the first open, dividends reinvested. Left out alone if its data is missing.`)}</li></ul></section>
+    <section class="cbox"><h2>${lab("固定の検証条件（公式プリセット）", "Fixed test conditions (official preset)")}</h2><ul><li>${lab(`初期資金 ${fmtUsd(pr.capital)}、片道 ${pr.cost_bps} bps、端数株可`, `Starting capital ${fmtUsd(pr.capital)}, ${pr.cost_bps} bps per side, fractional shares`)}</li><li>${lab("借入・空売りなし、現金の利息と税金は含めない", "No borrowing or shorting; no cash interest or taxes")}</li><li>${lab("配当は権利落ち日の終値で同じ ETF に再投資（手数料なし）", "Dividends reinvested in the same ETF at the ex-date close (no cost)")}</li><li>${lab("各週の最終取引日の引け後に判定し、翌週最初の取引日の始値で売買。毎週リバランス", "Decide after the close on each week's last trading day; trade at the next week's first open; rebalance every week")}</li><li>${lab("閾値は固定。最適化しません", "Thresholds are fixed and never optimized")}</li></ul></section>
+   </div>
+   <section class="cbox"><h2>${lab("結果", "Result")}</h2><p class="cnote">${lab("このカードには成績の数字を載せていません。株価・配当・Breadth はあなたが用意し、「ポートフォリオで検証」でこの端末で計算します。その結果は試算で、カードの状態は「教育用・検証前」のまま変わりません。", "This card carries no performance numbers. You provide the prices, dividends and breadth, and “Test in Portfolio” computes them on this device. That result is an estimate; the card stays “Educational · Untested”.")}</p></section>
+   <section class="cbox"><h2>${lab("気をつけること", "Pitfalls")}</h2><ul>${(L(c.pitfalls) || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>
+   <details class="cbox"><summary>${lab("カードの中身（JSON）", "Card contents (JSON)")}</summary><pre class="cjson">${esc(JSON.stringify(c, null, 1))}</pre></details>
+  </div>`;
+}
+// What each symbol's data allows. Blocking problems stop the official comparison; QQQ problems only drop QQQ.
+function tmDataStatus(c) {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), out = [];
+  const req = new Set(c.dividends_required || []);
+  for (const sym of [...c.symbols, c.benchmark.symbol]) {
+    const s = state.series[sym], m = state.meta[sym] || {}, d = state.divs[sym], opt = sym === c.benchmark.symbol;
+    const o = { sym, opt, ok: false, why: "", act: "" };
+    if (!s) { o.why = lab("株価がありません", "No prices"); o.act = "fetch"; }
+    else if (m.basis !== "price") { o.why = m.basis === "adj" ? lab("配当調整済みの価格です。この比較には使えません（分割調整済み・配当未調整の価格が必要）", "Dividend-adjusted prices cannot be used here (split-adjusted, dividend-unadjusted prices are needed)") : m.basis === "unk" ? lab("価格の基準が不明な CSV です。この比較には使えません", "A CSV with an unknown price basis cannot be used here") : lab("この種類のデータは使えません", "This kind of data cannot be used"); o.act = "fetch"; }
+    else if (PF.divErr[sym]) { o.why = lab(`配当の取得に失敗しました（${PF.divErr[sym]}）`, `Dividend fetch failed (${PF.divErr[sym]})`); o.act = "divs"; }
+    else if (!d) { o.why = lab("配当の履歴をまだ取得していません", "Dividend history not fetched yet"); o.act = "divs"; }
+    else if (d.saved && m.updated && d.saved < m.updated - 864e5) { o.why = lab("配当の記録が株価より古いため、取り直してください", "The dividend record is older than the prices; fetch it again"); o.act = "divs"; }
+    else if (req.has(sym) && !d.divs.length) { o.why = lab("配当の記録が空です。取得の不具合かもしれないため、ゼロとして扱いません", "The dividend record is empty. It may be a fetch problem, so it is not treated as zero"); o.act = "divs"; }
+    else if (req.has(sym) && Date.parse(s.date[s.date.length - 1]) - Date.parse(d.divs[d.divs.length - 1][0]) > 70 * 864e5) { o.why = lab(`最後の配当が ${d.divs[d.divs.length - 1][0]} で、それ以降の記録がありません`, `The last dividend on record is ${d.divs[d.divs.length - 1][0]}; nothing after it`); o.act = "divs"; }
+    else o.ok = true;
+    o.range = s ? [s.date[0], s.date[s.date.length - 1]] : null;
+    o.fetched = m.updated ? new Date(m.updated).toISOString().slice(0, 10) : "";
+    o.divFetched = d && d.saved ? new Date(d.saved).toISOString().slice(0, 10) : "";
+    o.nDiv = d ? d.divs.length : null;
+    out.push(o);
+  }
+  return out;
+}
+function tmPresetChanges(c, t, en) {
+  const pr = c.preset || {}, lab = (j, e) => (en ? e : j), ch = [];
+  if (t.cap !== pr.capital) ch.push(lab(`初期資金 ${fmtUsd(pr.capital)} → ${fmtUsd(t.cap)}`, `capital ${fmtUsd(pr.capital)} → ${fmtUsd(t.cap)}`));
+  if (t.cost !== pr.cost_bps) ch.push(lab(`片道コスト ${pr.cost_bps} → ${t.cost} bps`, `cost ${pr.cost_bps} → ${t.cost} bps per side`));
+  if (t.from) ch.push(lab(`開始日を ${t.from} 以降に指定`, `start set to ${t.from} or later`));
+  if (t.to) ch.push(lab(`終了日を ${t.to} までに指定`, `end set to ${t.to}`));
+  return ch;
+}
+function tmRenderPf(root) {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j);
+  if (!CARDS.data) { root.innerHTML = `<p class="help">${lab("戦略カードを読み込んでいます…", "Loading strategy cards…")}</p>`; cardsLoad().then(() => renderPf()).catch(() => {}); return; }
+  const c = tmCard(); if (!c) { PF.mode = "manual"; renderPf(); return; }
+  const t = tmCfg(c), st = tmDataStatus(c), br = state.breadth, need = st.filter((x) => !x.ok && !x.opt);
+  const ranges = st.filter((x) => !x.opt && x.range), lo = ranges.length ? ranges.map((x) => x.range[0]).sort().pop() : "", hi = ranges.length ? ranges.map((x) => x.range[1]).sort()[0] : "";
+  const ovl = br && lo ? [lo > br.dates[0] ? lo : br.dates[0], hi < br.dates[br.dates.length - 1] ? hi : br.dates[br.dates.length - 1]] : null;
+  const changes = tmPresetChanges(c, t, en);
+  const rows = st.map((x) => `<li><div class="tmh"><b>${esc(x.sym)}</b>${x.opt ? `<small>${lab("任意", "optional")}</small>` : ""}<span class="w">${x.range ? `${x.range[0]} 〜 ${x.range[1]}` : "—"}</span></div><div><span class="badge ${x.ok ? "ok" : x.opt ? "" : "ng"}">${x.ok ? lab("使える", "Ready") : x.opt ? lab("省略", "Left out") : lab("不足", "Missing")}</span>${x.ok ? `<small>${lab(`配当 ${x.nDiv} 回 · 株価 ${x.fetched || "—"} 取得 · 配当 ${x.divFetched || "—"} 取得`, `${x.nDiv} dividends · prices fetched ${x.fetched || "—"} · dividends ${x.divFetched || "—"}`)}</small>` : `<small>${esc(x.why)}</small>`}${x.act === "fetch" ? ` <button type="button" class="b sm" data-pf-fetch="${esc(x.sym)}">${lab("FMP から取り込む", "Fetch from FMP")}</button>` : x.act === "divs" ? ` <button type="button" class="b sm" data-pf-divs="${esc(x.sym)}">${lab("配当を取得する", "Fetch dividends")}</button>` : ""}</div></li>`).join("");
+  root.innerHTML = `<div class="work">
+  <aside class="panel cond"><div class="ph"><span>${esc(L(c.name))}</span></div><div class="pb tmform">
+   <button type="button" class="b g" data-tm-back>← ${lab("通常のポートフォリオに戻る", "Back to my portfolio")}</button>
+   <p class="help">${lab("このカード専用の設定です。銘柄・比率・リバランス・タイミングはカードの定義で固定です。通常のポートフォリオの設定はそのまま残っています。", "Settings for this card only. Holdings, weights, rebalancing and timing are fixed by the card. Your own portfolio settings are kept as they were.")}</p>
+   ${tmRuleList(c, en)}
+   <div class="fld"><span class="lb">${lab("データ", "Data")}</span><ul class="tmdata">${rows}<li><div class="tmh"><b>Breadth 200</b><span class="w">${br ? `${br.dates[0]} 〜 ${br.dates[br.dates.length - 1]}` : "—"}</span></div><div>${br ? `<span class="badge ok">${lab("使える", "Ready")}</span>` : `<span class="badge ng">${lab("不足", "Missing")}</span> <button type="button" class="b sm" data-br-fetch>${lab("最新のブレドスを取り込む", "Fetch the latest breadth")}</button>`}</div></li></ul>
+    <p class="help">${ovl ? lab(`3 銘柄と Breadth がそろう期間：${ovl[0]} 〜 ${ovl[1]}。`, `Period covered by all three ETFs and breadth: ${ovl[0]} to ${ovl[1]}.`) : ""}${lab("株価は分割調整済み・配当未調整（FMP）、配当は 1 株あたりの額を使います。", "Prices: split-adjusted, dividend-unadjusted (FMP); dividends per share.")}</p>
+    <p class="help" id="pf-log" aria-live="polite"></p></div>
+   <div class="row2"><div class="fld"><label for="tm-from">${lab("開始日（空欄で最初から）", "Start (empty = earliest)")}</label><input id="tm-from" type="date" value="${esc(t.from)}"></div><div class="fld"><label for="tm-to">${lab("終了日（空欄で最新まで）", "End (empty = latest)")}</label><input id="tm-to" type="date" value="${esc(t.to)}"></div></div>
+   <div class="row2"><div class="fld"><label for="tm-cap">${lab("初期資金（USD）", "Starting capital (USD)")}</label><input id="tm-cap" type="number" min="100" step="100" value="${t.cap}" inputmode="numeric"></div><div class="fld"><label for="tm-cost">${lab("片道コスト（bps）", "Cost per side (bps)")}</label><input id="tm-cost" type="number" min="0" max="500" step="0.5" value="${t.cost}" inputmode="decimal"></div></div>
+   <label class="chk"><input type="checkbox" id="tm-bench"${t.bench ? " checked" : ""}> ${lab(`${esc(c.benchmark.symbol)} の買い持ちも比べる（任意）`, `Also compare ${esc(c.benchmark.symbol)} buy and hold (optional)`)}</label>
+   ${changes.length ? `<p class="sample-note">${lab("公式プリセットから変更しています：", "Changed from the official preset: ")}${changes.map(esc).join(lab("、", "; "))} <button type="button" class="b sm g" data-tm-preset>${lab("プリセットに戻す", "Reset to preset")}</button></p>` : ""}
+   <p class="err" id="pf-msg" role="alert"></p>
+   <button type="button" class="b p wide" id="tm-run"${need.length || !br ? " disabled" : ""}>${lab("TM-001 と対照を計算", "Run TM-001 and the control")}</button>
+   ${need.length || !br ? `<p class="help">${lab("不足しているデータをそろえると計算できます。", "Provide the missing data to run.")}</p>` : ""}
+  </div></aside>
+  <section class="panel" id="pf-res"><div class="rh"><h1>${lab("結果", "Result")}</h1><span class="meta n">${lab("データをそろえて計算すると、ここに TM-001 と対照の比較が出ます。", "Provide the data and run to compare TM-001 with the control here.")}</span></div></section>
+ </div>`;
+  if (PF.tmLast && PF.tmLast.key === tmKey(c)) tmShow(PF.tmLast);
+}
+// Results stay on screen only while the settings and the data they used are unchanged.
+function tmKey(c) {
+  const t = tmCfg(c), d = [...c.symbols, c.benchmark.symbol].map((s) => { const x = state.series[s]; return x ? s + x.date.length + x.date[x.date.length - 1] + ((state.divs[s] || {}).divs || []).length : s; });
+  return JSON.stringify([c.id, t, d, state.breadth ? state.breadth.dates.length : 0]);
+}
+function tmRead() {
+  const t = PF.tm; if (!t || !$("#tm-cap")) return;
+  t.from = $("#tm-from").value; t.to = $("#tm-to").value;
+  t.cap = Math.max(100, parseFloat($("#tm-cap").value) || 100000); t.cost = Math.max(0, Math.min(500, parseFloat($("#tm-cost").value) || 0));
+  t.bench = $("#tm-bench").checked; tmSave();
+}
+function tmGo() {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), c = tmCard(); if (!c) return;
+  tmRead();
+  const t = tmCfg(c), st = tmDataStatus(c), bad = st.filter((x) => !x.ok && !x.opt);
+  const fail = (msgs) => { PF.tmLast = null; $("#pf-msg").textContent = ""; $("#pf-res").innerHTML = `<div class="rh"><h1>${lab("結果", "Result")}</h1></div><div class="sample-note tmfail"><p>${lab("計算できなかったため、前の結果を消しました。", "The run failed, so the previous result was cleared.")}</p><ul>${msgs.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></div>`; };
+  if (bad.length || !state.breadth) return fail([...bad.map((x) => `${x.sym}: ${x.why}`), ...(state.breadth ? [] : [lab("Breadth のデータがありません", "No breadth data")])]);
+  const q = st.find((x) => x.opt), useB = t.bench && q && q.ok;
+  const series = {}, divs = {};
+  for (const x of st) if (!x.opt || useB) { const s = state.series[x.sym]; series[x.sym] = { date: s.date, open: s.open, close: s.close }; divs[x.sym] = state.divs[x.sym].divs; }
+  const r = ALLOC.run({ card: c, series, divs, breadth: state.breadth.map, from: t.from, to: t.to, cap: t.cap, costBps: t.cost, benchSym: useB ? c.benchmark.symbol : "" });
+  if (!r.ok) return fail(r.errors);
+  const m = (eq) => metrics(r.dates, eq, t.cap, [], true);
+  PF.tmLast = { key: tmKey(c), r, t: { ...t }, mm: m(r.model.eq), mc: m(r.control.eq), mb: r.bench ? m(r.bench.eq) : null, benchNote: t.bench ? (useB ? r.benchNote : q ? q.why : "") : "", status: st, breadth: [state.breadth.dates[0], state.breadth.dates[state.breadth.dates.length - 1]], ran: todayStr() };
+  renderPf(); if (innerWidth < 1000) requestAnimationFrame(() => $("#pf-res").scrollIntoView({ block: "start", behavior: "smooth" }));
+}
+function tmShow(x) {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), c = tmCard(), el = $("#pf-res"); if (!c || !el) return;
+  const { r, t, mm, mc, mb } = x, sp = shortPeriod(r.dates), f = sp ? "total" : "cagr", syms = r.syms, qi = syms.indexOf("QLD");
+  const row = (name, mt, s, cost, extra) => `<tr><th scope="row">${name}</th><td>${fmtUsd(mt.fin)}</td><td class="${cls(mt.total)}">${sgnPct(mt.total)}</td><td class="${cls(mt.cagr)}">${sgnPct(mt.cagr)}</td><td class="dn">${fmtPct(mt.mdd)}</td><td>${fmtNum(mt.sharpe)}</td><td>${fmtUsd(cost)}</td><td>${extra}</td></tr>`;
+  const ddPt = (mm.mdd - mc.mdd) * 100, rPt = (mm[f] - mc[f]) * 100, offW = r.model.riskOffWeeks;
+  const verdict = !offW ? lab("この期間は防御状態が一度もなかったため、Breadth による切り替えの効果は判定できません。", "Risk Off never occurred in this period, so the effect of the breadth switch cannot be judged.")
+    : ddPt > 0.05 ? lab(`最大下落率は対照の ${fmtPct(mc.mdd)} から ${fmtPct(mm.mdd)} へ、${ddPt.toFixed(1)} ポイント浅くなりました。`, `Max drawdown was ${ddPt.toFixed(1)} points shallower: ${fmtPct(mm.mdd)} versus ${fmtPct(mc.mdd)} for the control.`)
+    : lab(`最大下落率は浅くなりませんでした（TM-001 ${fmtPct(mm.mdd)}、対照 ${fmtPct(mc.mdd)}）。`, `Max drawdown did not improve (TM-001 ${fmtPct(mm.mdd)}, control ${fmtPct(mc.mdd)}).`);
+  const rtxt = lab(`${sp ? "期間のリターン" : "年率リターン（CAGR）"}は ${sgnPct(mm[f])}、対照は ${sgnPct(mc[f])} で、差は ${rPt >= 0 ? "+" : "−"}${Math.abs(rPt).toFixed(1)} ポイントです。`, `${sp ? "Period return" : "CAGR"} was ${sgnPct(mm[f])} versus ${sgnPct(mc[f])} for the control: ${rPt >= 0 ? "+" : "−"}${Math.abs(rPt).toFixed(1)} points.`);
+  const avgQ = r.model.avgW[qi], ctlQ = r.control.avgW[qi];
+  const fetched = x.status.filter((s) => s.ok).map((s) => `${s.sym} ${s.fetched || "—"}`).join(lab("・", ", "));
+  const wk = r.model.weekly, pctW = (w) => w.map((v) => Math.round(v * 100)).join("/");
+  const wrows = wk.slice().reverse().map((w) => `<tr${w.skipped ? ' class="skip"' : ""}><td class="m">${w.judge || "—"}</td><td>${w.b200 == null ? lab("欠損", "missing") : w.b200.toFixed(1)}</td><td>${w.skipped ? lab("見送り", "skipped") : w.state === "risk_on" ? lab("通常", "Risk On") : lab("防御", "Risk Off")}</td><td class="m">${w.fill}</td><td>${pctW(w.before)}</td><td>${pctW(w.after)}</td>${w.amounts.map((a) => `<td>${Math.abs(a) < 0.005 ? "0" : (a < 0 ? "−" : "+") + "$" + Math.round(Math.abs(a)).toLocaleString("en-US")}</td>`).join("")}<td>$${w.cost.toFixed(2)}</td></tr>`).join("");
+  const changes = tmPresetChanges(c, t, en);
+  el.innerHTML = `<div class="rh"><h1 data-noi18n>${esc(L(c.name))}</h1><span class="meta n"><span class="badge wn">${lab("この端末での試算", "Estimate on this device")}</span> ${lab("モデル", "model")} ${esc(c.model)} · ${lab("仕様", "spec")} ${esc(c.spec_version)} · ${r.start} 〜 ${r.end}</span></div>
+   <p class="help pfsec">${lab(`入力条件：初期資金 ${fmtUsd(t.cap)}、片道 ${t.cost} bps、端数株、配当は再投資、現金の利息・税金なし。判定は各週最終取引日の終値後、売買は翌週最初の取引日の始値。開始 ${r.start}（指定 ${t.from || "なし"}）、終了 ${r.end}（指定 ${t.to || "なし"}）、Breadth の履歴は ${r.histFrom} から。価格は分割調整済み・配当未調整（FMP）、株価の取得日 ${fetched}、Breadth ${x.breadth[0]} 〜 ${x.breadth[1]}。計算日 ${x.ran}。`, `Inputs: capital ${fmtUsd(t.cap)}, ${t.cost} bps per side, fractional shares, dividends reinvested, no cash interest or taxes. Decide after the close on each week's last trading day; trade at the next week's first open. Start ${r.start} (requested ${t.from || "none"}), end ${r.end} (requested ${t.to || "none"}); breadth history from ${r.histFrom}. Prices split-adjusted, dividend-unadjusted (FMP), fetched ${fetched}; breadth ${x.breadth[0]} to ${x.breadth[1]}. Run on ${x.ran}.`)}</p>
+   ${changes.length ? `<p class="sample-note">${lab("公式プリセットから変更した条件です：", "Changed from the official preset: ")}${changes.map(esc).join(lab("、", "; "))}</p>` : ""}
+   ${r.incomplete ? `<div class="sample-note tmwarn"><b>${lab("データ不完全", "Data incomplete")}</b> ${lab(`週末の Breadth が欠けていた週が ${r.missingWeeks.length} 回あり、その週は TM-001 の売買を見送りました（状態と保有数量はそのまま）：${r.missingWeeks.slice(0, 12).join("、")}${r.missingWeeks.length > 12 ? " ほか" : ""}。対照はいつもどおり毎週リバランスしているため、比較には欠損の影響があります。`, `Week-end breadth was missing in ${r.missingWeeks.length} week(s), so TM-001 skipped those rebalances (state and holdings kept): ${r.missingWeeks.slice(0, 12).join(", ")}${r.missingWeeks.length > 12 ? " and more" : ""}. The control still rebalanced every week, so the comparison is affected.`)}</div>` : ""}
+   ${r.truncated.length ? `<p class="help pfsec">${r.truncated.map((z) => z.edge === "start" ? lab(`${esc(z.sym)} のデータが ${z.date} からのため、開始を切り詰めました。`, `Start limited by ${esc(z.sym)}, whose data begins ${z.date}.`) : lab(`${esc(z.sym === "breadth" ? "Breadth" : z.sym)} のデータが ${z.date} までのため、終了を切り詰めました。`, `End limited by ${esc(z.sym === "breadth" ? "breadth" : z.sym)}, whose data ends ${z.date}.`)).join(" ")}</p>` : ""}
+   ${t.bench && !mb ? `<p class="help pfsec">${lab(`${esc(c.benchmark.symbol)} の買い持ちは省きました（${esc(x.benchNote || "データ不足")}）。主比較の期間は変えていません。`, `${esc(c.benchmark.symbol)} buy and hold was left out (${esc(x.benchNote || "data missing")}). The main period is unchanged.`)}</p>` : ""}
+   <div class="pfsec"><div class="cverdict tmverdict"><span>${verdict}</span></div><p>${rtxt} ${lab(`平均の QLD 比率は TM-001 ${fmtPct(avgQ, 1)}、対照 ${fmtPct(ctlQ, 1)} です。下げが浅くなっても、QLD を少なく持っていただけの可能性があり、タイミングが優れていたとは言い切れません。`, `Average QLD weight: TM-001 ${fmtPct(avgQ, 1)}, control ${fmtPct(ctlQ, 1)}. A shallower drawdown may only reflect holding less QLD; it does not prove the timing adds value.`)}</p></div>
+   <div class="pfsec"><div class="tbox"><table class="yr tmcmp"><thead><tr><th scope="col">${lab("系列", "Series")}</th><th scope="col">${lab("最終評価額", "Final value")}</th><th scope="col">${lab("総リターン", "Total return")}</th><th scope="col">CAGR${sp ? lab("（参考）", " (ref.)") : ""}</th><th scope="col">${lab("最大下落", "Max DD")}</th><th scope="col">${lab("シャープ", "Sharpe")}</th><th scope="col">${lab("売買コスト累計", "Total costs")}</th><th scope="col">${lab("状態変更／売買", "State changes / trades")}</th></tr></thead><tbody>
+    ${row("TM-001", mm, null, r.model.costs, lab(`${r.model.changes} 回／${r.model.trades} 回（防御 ${offW} 週）`, `${r.model.changes} / ${r.model.trades} (Risk Off ${offW} wk)`))}
+    ${row(esc(L(c.control.name)), mc, null, r.control.costs, lab(`—／${r.control.trades} 回`, `— / ${r.control.trades}`))}
+    ${mb ? row(lab(`${esc(c.benchmark.symbol)} 買い持ち`, `${esc(c.benchmark.symbol)} buy and hold`), mb, null, r.bench.cost, lab("—／1 回", "— / 1")) : ""}
+    <tr class="diff"><th scope="row">${lab("差（TM-001 − 対照）", "Difference (TM-001 − control)")}</th><td>${fmtUsd(mm.fin - mc.fin)}</td><td>${sgnPt(mm.total - mc.total)}</td><td>${sgnPt(mm.cagr - mc.cagr)}</td><td>${sgnPt(mm.mdd - mc.mdd)}</td><td>${fmtNum(mm.sharpe - mc.sharpe)}</td><td>${fmtUsd(r.model.costs - r.control.costs)}</td><td></td></tr>
+   </tbody></table></div><p class="help">${lab(`${sp ? "1 年未満のため、総リターン（期間のリターン）を主に見てください。" : ""}最大下落の差がプラスなら、TM-001 のほうが浅かったことを示します。状態変更は通常と防御が入れ替わった回数、売買は実際に注文が出た週の数です。`, `${sp ? "Under one year: read the total (period) return first. " : ""}A positive max-drawdown difference means TM-001 fell less. State changes count switches between Risk On and Risk Off; trades count weeks with actual orders.`)}</p></div>
+   <div class="pfsec"><h2>${lab("資産推移", "Value over time")}</h2><div class="readout" id="pf-ro"></div><div class="chart"><svg id="pf-svg" tabindex="0" role="img" aria-label="${lab("資産推移のグラフ", "Value chart")}"></svg></div></div>
+   <div class="pfsec"><h2>${lab("ドローダウン", "Drawdown")}</h2><div class="readout" id="pf-ro2"></div><div class="chart"><svg id="pf-svg2" tabindex="0" role="img" aria-label="${lab("ドローダウンのグラフ", "Drawdown chart")}"></svg></div></div>
+   <div class="pfsec"><h2>${lab("週ごとの記録（新しい順）", "Weekly log (newest first)")}</h2><div class="pfuse"><button type="button" class="b" data-tm-csv="daily">${lab("日々の記録を CSV で書き出す", "Export daily log (CSV)")}</button><button type="button" class="b" data-tm-csv="weekly">${lab("週ごとの記録を CSV で書き出す", "Export weekly log (CSV)")}</button></div>
+    <div class="tbox tmlog"><table class="yr"><thead><tr><th scope="col">${lab("判定日", "Decided")}</th><th scope="col">b200</th><th scope="col">${lab("状態", "State")}</th><th scope="col">${lab("約定日", "Filled")}</th><th scope="col">${lab("売買前", "Before")} ${syms.join("/")}</th><th scope="col">${lab("売買後", "After")}</th>${syms.map((s) => `<th scope="col">${esc(s)} ${lab("売買額", "traded")}</th>`).join("")}<th scope="col">${lab("コスト", "Cost")}</th></tr></thead><tbody>${wrows}</tbody></table></div>
+    <p class="help">${lab("比率は売買前が始値での実際の比率、売買後が目標です。最初の行は現金からの買い付けです。", "Before = actual weights at the open; after = target weights. The first row buys from cash.")}</p></div>
+   <div class="pfsec"><h2>${lab("この結果の読み方", "How to read this")}</h2><ul class="tmread">${(L(c.pitfalls) || []).map((p) => `<li>${esc(p)}</li>`).join("")}<li>${lab("週の最終取引日は、データにある次の取引日との週の境目で決めています。すべての銘柄で同時に欠けている日は、休場と区別できません。", "A week's last trading day is found from the next trading day in the data. A day missing from every series at once cannot be told apart from a holiday.")}</li><li>${lab("これは人工データで確かめた計算方法による、この端末での試算です。仮説が成り立つかどうかの検証は、別の期間やデータでも確かめる必要があります。", "This is an estimate on this device, using a method checked on synthetic data. Whether the hypothesis holds needs checking on other periods and data too.")}</li></ul></div>`;
+  const money = (v) => (v >= 1e6 ? "$" + (v / 1e6).toFixed(2) + "M" : "$" + (v / 1000).toFixed(v < 1e4 ? 1 : 0) + "k");
+  const series = [...(mb ? [{ name: c.benchmark.symbol, v: r.bench.eq, color: "var(--ink)", dash: true }] : []), { name: lab("対照 50/50", "Control 50/50"), v: r.control.eq, color: "#E08A2B" }, { name: "TM-001", v: r.model.eq, color: "var(--pr)" }];
+  const dd = (eq) => { let pk = -Infinity; return eq.map((v) => { pk = Math.max(pk, v); return v / pk - 1; }); };
+  requestAnimationFrame(() => {
+    if (!$("#pf-svg")) return;
+    state.cursor = null;
+    svgChart($("#pf-svg"), $("#pf-ro"), r.dates, series, { log: false, fmt: money });
+    svgChart($("#pf-svg2"), $("#pf-ro2"), r.dates, series.map((s) => ({ ...s, v: dd(s.v) })), { zeroTop: true, fmt: (v) => fmtPct(v, 1) });
+  });
+}
+function tmCsv(kind) {
+  const x = PF.tmLast; if (!x) return;
+  const r = x.r, syms = r.syms, n8 = (v) => (Math.round(v * 1e8) / 1e8).toString();
+  if (kind === "daily") {
+    const head = ["date", "tm001_value", "tm001_drawdown", ...syms.map((s) => "shares_" + s), "cash", ...syms.map((s) => "weight_" + s), "dividends", "cost", "control_value", "control_drawdown", ...(r.bench ? [r.bench.sym.toLowerCase() + "_bh_value"] : [])];
+    const rows = r.model.daily.map((d, i) => { const cd = r.control.daily[i]; return [d.date, n8(d.equity), n8(d.dd), ...d.shares.map(n8), n8(d.cash), ...d.weights.map(n8), n8(d.dividends), n8(d.cost), n8(cd.equity), n8(cd.dd), ...(r.bench ? [n8(r.bench.eq[i])] : [])].join(","); });
+    offerFile(`tm-001-daily-${r.start}-${r.end}.csv`, `# TM-001 ${tmCard().model} spec ${tmCard().spec_version}; estimate on this device; capital ${x.t.cap}; cost ${x.t.cost} bps\n` + head.join(",") + "\n" + rows.join("\n"), "text/csv");
+  } else {
+    const head = ["decided", "b200", "state", "skipped", "filled", "value_before", ...syms.map((s) => "before_" + s), ...syms.map((s) => "after_" + s), ...syms.map((s) => "traded_" + s), "cost"];
+    const rows = r.model.weekly.map((w) => [w.judge || "", w.b200 == null ? "" : w.b200, w.state || "", w.skipped ? 1 : 0, w.fill, n8(w.V), ...w.before.map(n8), ...w.after.map(n8), ...w.amounts.map(n8), n8(w.cost)].join(","));
+    offerFile(`tm-001-weekly-${r.start}-${r.end}.csv`, head.join(",") + "\n" + rows.join("\n"), "text/csv");
+  }
+}
+$("#cards-root").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tm-open]"); if (!b) return;
+  PF.mode = "tm"; PF.tmCard = b.dataset.tmOpen; showView($("#t-pf")); window.scrollTo({ top: 0 });
+});
+$("#pf-root").addEventListener("click", (e) => {
+  if (PF.mode !== "tm") return;
+  const t = e.target;
+  if (t.closest("[data-tm-back]")) { PF.mode = "manual"; renderPf(); return; }
+  if (t.closest("#tm-run")) { tmGo(); return; }
+  if (t.closest("[data-tm-preset]")) { PF.tm = null; tmSave(); renderPf(); return; }
+  const cv = t.closest("[data-tm-csv]"); if (cv) tmCsv(cv.dataset.tmCsv);
+});
+$("#pf-root").addEventListener("change", (e) => { if (PF.mode === "tm" && e.target.closest(".tmform")) { tmRead(); renderPf(); } });
+
+if (/[?&]debug\b/.test(location.search)) window.__lab = { state, run, vsBhNotes, benchLag, pfRun, divState, metrics, loadDividends, pfAsSymbol, cardRun, cardsLoad, CARDS, PF, pfBacktest, tmGo, tmDataStatus, renderPf, renderCards };
 updateStratUI();
 kpiSkeleton();
 document.addEventListener("click", (e) => { if (e.target.closest("#reopen")) location.reload(); });
