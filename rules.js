@@ -100,8 +100,9 @@
       return op === "crossesAbove" ? a > b && pa <= pb : a < b && pa >= pb;
     };
   }
-  // Decisions use the close of day i; the fill is the open `lag` days later, as for the built-in strategies.
-  function signals(s, rule, B, lag) {
+  // Decisions use the close of day i; the fill is `lag` days later, at the open (Backtest) or at the close
+  // (Portfolio: fillAt "close"). Stops and targets are measured from that fill price.
+  function signals(s, rule, B, lag, fillAt) {
     const n = s.date.length, out = new Array(n).fill(null), cache = new Map();
     const entry = condFn(rule.entry, s, B, cache), none = rule.exit === "none", exit = rule.exit && !none ? condFn(rule.exit, s, B, cache) : null;
     const ts = rule.trailingStopPct ? rule.trailingStopPct / 100 : 0, sl = rule.stopLossPct ? rule.stopLossPct / 100 : 0, tp = rule.takeProfitPct ? rule.takeProfitPct / 100 : 0, mh = rule.maxHoldDays || 0;
@@ -117,7 +118,7 @@
     let held = false, fill = 0, px = 0, peak = 0;
     for (let i = 0; i < n; i++) {
       const chk = lastOf(i);
-      if (!held) { if (chk && entry(i)) { held = true; fill = Math.min(n - 1, i + lag); px = s.open[fill] || s.close[i]; peak = px; } out[i] = held ? 1 : 0; continue; }
+      if (!held) { if (chk && entry(i)) { held = true; fill = Math.min(n - 1, i + lag); px = fillAt === "close" ? s.close[fill] : s.open[fill] || s.close[i]; peak = px; } out[i] = held ? 1 : 0; continue; }
       if (i < fill) { out[i] = 1; continue; }
       peak = Math.max(peak, s.close[i]);
       const off = (none || !chk ? false : exit ? exit(i) : !entry(i)) || (sl && s.close[i] <= px * (1 - sl)) || (tp && s.close[i] >= px * (1 + tp)) || (ts && s.close[i] <= peak * (1 - ts)) || (mh && i - fill >= mh);

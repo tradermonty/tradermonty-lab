@@ -602,7 +602,7 @@ function benchmark(p, dates) {
 // Buy and hold is bought on the next trading day by default, so a slower fill for the strategy does not move the
 // yardstick too. "matched" gives buy and hold the same delay as the strategy.
 // Dividends for a symbol when the run includes them and the history is loaded; otherwise null (price only).
-function divsFor(p, sym) { return p.div !== false && state.divs[sym] ? state.divs[sym].divs : null; }
+function divsFor(p, sym) { return p.div !== false && divState(sym) === "ok" ? state.divs[sym].divs : null; }
 function benchLag(p) { return p.bfill === "matched" ? p.lag : 1; }
 const BENCH_KEY = "cts-bench";
 let wantBench = (() => { try { const v = localStorage.getItem(BENCH_KEY); return v == null ? "SPY" : v; } catch { return "SPY"; } })();
@@ -671,8 +671,11 @@ function renderChecks() {
   const isBr = p.strat === "b50" || p.strat === "b200" || p.strat === "b250";
   if (isBr && state.breadth && state.breadth.first > res.dates[0]) items.push(`ブレドスのデータは ${state.breadth.first} からです。それより前は現金のままなので、期間を合わせると比べやすくなります。`);
   if (isBr) items.push("ブレドスは現在の構成銘柄から計算しているため、生存者バイアスと先読みバイアスがあります。");
+  if (p.div !== false && divState(p.sym) === "adj") items.push(`${p.sym} は配当調整済みの価格なので、配当は値動きに含まれています。二重に足さないよう、配当は追加していません。`);
+  if (p.div !== false && divState(p.sym) === "unknown") items.push(`${p.sym} は価格の基準が不明な CSV なので、配当は足していません。株価ライブラリで基準を「価格のみ」にして配当の履歴を取り込むと配当込みになります。`);
   if (p.div !== false && divState(p.sym) === "missing") items.push(`${p.sym} の配当の履歴を取り込めていないため、配当なしで計算しています。株価ライブラリで FMP から取り込み直すと配当込みになります。`);
   else if (res.divOn && res.divs.length) items.push(`配当・分配金を ${res.divs.length} 回受け取り、その日の終値で再投資しています（合計 ${fmtUsd(res.divs.reduce((a, x) => a + x.cash, 0))}、税金は含めていません）。`);
+  if ((state.meta[p.sym] || {}).basis === "portfolio") items.push("この銘柄はポートフォリオの評価額です。始値・高値・安値も終値と同じ値なので、高値や安値を使うルールは本来の値動きを再現できません。約定もその日の評価額です。");
   if (shortPeriod(res.dates)) items.push("期間が 1 年未満なので、CAGR（年率）ではなく期間のリターンで比べています。");
   if (res.exposure < 0.5 && p.strat !== "bh") items.push(`株を持っていたのは期間の ${fmtPct(res.exposure, 0)} です。現金の金利は計算に入れていません。`);
   $("#checks").innerHTML = `<h2>結果を読むときの確認</h2><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
@@ -1114,11 +1117,13 @@ async function fmpHistory(sym, startLimit, onProgress) {
 // Per-share cash dividends by ex-date (split-adjusted) from the connector's calendar tool.
 async function fmpDividends(sym) {
   const r = await state.mcp.callTool("FMP", "calendar", { endpoint: "dividends-company", symbol: sym, limit: 1000 });
-  const out = new Map(), seen = new Set();
+  // A tool error, or an answer with no list in it, is a failed fetch, never "no dividends".
+  if (!r || r.isError === true) { const t = r && (r.content || []).map((c) => c && c.text).filter(Boolean).join(" "); throw new Error(t ? String(t).slice(0, 160) : "dividend fetch failed"); }
+  const out = new Map(), seen = new Set(); let lists = 0;
   const visit = (v, d) => {
     if (v == null || d > 6) return;
     if (typeof v === "string") { const t = v.trim(); if (/^[\[{]/.test(t)) { try { visit(JSON.parse(t), d + 1); } catch { } } return; }
-    if (Array.isArray(v)) { for (const x of v) visit(x, d + 1); return; }
+    if (Array.isArray(v)) { lists++; for (const x of v) visit(x, d + 1); return; }
     if (typeof v !== "object" || seen.has(v)) return; seen.add(v);
     if (/^\d{4}-\d{2}-\d{2}/.test(String(v.date)) && (v.adjDividend != null || v.dividend != null)) {
       if (v.symbol && String(v.symbol).toUpperCase() !== sym) return;
@@ -1127,6 +1132,7 @@ async function fmpDividends(sym) {
     for (const k of Object.keys(v)) visit(v[k], d + 1);
   };
   if (r && typeof r === "object" && ("payload" in r || "content" in r)) { visit(r.structuredContent, 0); visit(r.payload, 0); for (const c of r.content || []) if (c && c.type === "text") visit(c.text, 0); } else visit(r, 0);
+  if (!out.size && !lists) throw new Error("unexpected response (no dividend list)");
   return [...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
 }
 async function loadDividends(sym) {
@@ -1759,7 +1765,7 @@ function pfBacktest(cfg, noTiming) {
   if (dates.length < 30) return null;
   const W = legs.map((l) => l.w / tot), cost = (cfg.cost || 0) / 10000, n = dates.length;
   const px = (k, d) => S[k].close[idx[k].get(d)];
-  const divs = legs.map((l) => (state.divs[l.sym] ? state.divs[l.sym].divs : []));
+  const divs = legs.map((l) => (divState(l.sym) === "ok" ? state.divs[l.sym].divs : []));
   const dp = legs.map(() => 0);
   for (let k = 0; k < legs.length; k++) while (dp[k] < divs[k].length && divs[k][dp[k]][0] <= dates[0]) dp[k]++;
   // timing: want[k](d) -> true (hold) / false (cash)
@@ -1767,14 +1773,14 @@ function pfBacktest(cfg, noTiming) {
   const want = legs.map((l) => {
     if (!tm) return () => true;
     const ss = state.series[(cfg.timing.sigSym || "") || l.sym]; if (!ss) return () => true;
-    const sig = RULES.signals(ss, tm.rule, state.breadth, lag), at = new Map(ss.date.map((d, i) => [d, i]));
+    const sig = RULES.signals(ss, tm.rule, state.breadth, lag, "close"), at = new Map(ss.date.map((d, i) => [d, i]));
     let lastIdx = -1;
     return (d) => { let j = at.get(d); if (j == null) { j = lastIdx; } else lastIdx = j; j -= lag; return j >= 0 && sig[j] === 1; };
   });
   const daily = Math.pow(1 + (cfg.cashRate || 0) / 100, 1 / 252) - 1;
   let sh = legs.map(() => 0), cash = legs.map((l, k) => cfg.cap * W[k]), inn = legs.map(() => false);
   let paid = 0, costs = 0, trades = 0, switches = 0;
-  const days = legs.map(() => 0), eq = new Array(n), byYear = {}, events = [];
+  const days = legs.map(() => 0), eq = new Array(n), paidCum = new Array(n), byYear = {}, events = [];
   const key = (d) => (cfg.rebal === "month" ? d.slice(0, 7) : cfg.rebal === "quarter" ? d.slice(0, 4) + "Q" + Math.floor((+d.slice(5, 7) - 1) / 3) : cfg.rebal === "year" ? d.slice(0, 4) : null);
   for (let i = 0; i < n; i++) {
     const d = dates[i], y = d.slice(0, 4);
@@ -1799,23 +1805,27 @@ function pfBacktest(cfg, noTiming) {
     }
     let v = 0; for (let k = 0; k < legs.length; k++) v += sh[k] * px(k, d) + cash[k];
     if (cfg.rebal !== "none" && i < n - 1 && key(d) !== key(dates[i + 1])) {
-      let turn = 0; for (let k = 0; k < legs.length; k++) if (inn[k]) turn += Math.abs(v * W[k] - sh[k] * px(k, d));
-      const c = turn * cost; v -= c; costs += c; if (turn > 1e-6) trades++;
+      // The value after costs sets the targets, and the costs depend on the trades to reach them: iterate to the fixed point.
+      const turnAt = (tv) => { let t = 0; for (let k = 0; k < legs.length; k++) if (inn[k]) t += Math.abs(tv * W[k] - sh[k] * px(k, d)); return t; };
+      let tv = v; for (let it = 0; it < 30; it++) { const nv = v - turnAt(tv) * cost; if (Math.abs(nv - tv) < 1e-9) { tv = nv; break; } tv = nv; }
+      const turn = turnAt(tv), c = v - tv; v = tv; costs += c; if (turn > 1e-6) trades++;
       for (let k = 0; k < legs.length; k++) { if (inn[k]) { sh[k] = (v * W[k]) / px(k, d); cash[k] = 0; } else { sh[k] = 0; cash[k] = v * W[k]; } }
     }
-    eq[i] = v;
+    eq[i] = v; paidCum[i] = paid;
   }
   const firsts = legs.map((l, k) => ({ sym: l.sym, first: S[k].date[0] })), late = firsts.reduce((a, x) => (x.first > a.first ? x : a), firsts[0]);
-  return { legs, W, dates, eq, byYear, events, paid, costs, trades: trades + 1, switches, firsts, late, timing: tm ? tm.name : null, exposure: days.map((x) => x / n) };
+  return { legs, W, dates, eq, paidCum, byYear, events, paid, costs, trades: trades + 1, switches, firsts, late, timing: tm ? tm.name : null, exposure: days.map((x) => x / n) };
 }
 function pfRun() {
   const c = PF.cfg, r = pfBacktest(c); if (!r) return null;
   const m = metrics(r.dates, r.eq, c.cap, [], true);
   let bn = null;
-  if (c.bench && state.series[c.bench]) { const b = pfBacktest({ ...c, legs: [{ sym: c.bench, w: 100 }], rebal: "none", reinvest: true, from: r.dates[0], to: r.dates[r.dates.length - 1] }); if (b) { const at = new Map(b.dates.map((d, i) => [d, b.eq[i]])); let last = c.cap; const eq = r.dates.map((d) => (at.has(d) ? (last = at.get(d)) : last)); bn = { sym: c.bench, eq, m: metrics(r.dates, eq, c.cap, [], true), divs: !!state.divs[c.bench] }; } }
+  if (c.bench && state.series[c.bench]) { const b = pfBacktest({ ...c, legs: [{ sym: c.bench, w: 100 }], rebal: "none", reinvest: true, timing: { src: "" }, from: r.dates[0], to: r.dates[r.dates.length - 1] }, true); if (b) { const at = new Map(b.dates.map((d, i) => [d, b.eq[i]])); let last = c.cap; const eq = r.dates.map((d) => (at.has(d) ? (last = at.get(d)) : last)); bn = { sym: c.bench, eq, m: metrics(r.dates, eq, c.cap, [], true), divs: divState(c.bench) }; } }
   let base = null;
   if (r.timing) { const b = pfBacktest(c, true); if (b) base = { eq: b.eq, m: metrics(b.dates, b.eq, c.cap, [], true) }; }
-  return { cfg: JSON.parse(JSON.stringify(c)), r, m, bn, base };
+  // Taking dividends as cash moves them out of the value; for a fair comparison also measure value + dividends paid.
+  const mt = c.reinvest ? null : metrics(r.dates, r.eq.map((v, i) => v + r.paidCum[i]), c.cap, [], true);
+  return { cfg: JSON.parse(JSON.stringify(c)), r, m, mt, bn, base };
 }
 function pfSymOpts(cur) {
   const syms = Object.keys(state.series).filter((x) => x !== SAMPLE).sort();
@@ -1864,7 +1874,7 @@ function renderPf() {
   if (PF.last && JSON.stringify(PF.last.cfg) === JSON.stringify(c)) pfShow(PF.last);
 }
 function pfShow(x) {
-  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), { r, m, bn, cfg, base } = x, el = $("#pf-res");
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), { r, m, mt, bn, cfg, base } = x, el = $("#pf-res");
   const name = r.legs.map((l, k) => `${l.sym} ${Math.round(r.W[k] * 100)}%`).join(" + ");
   const years = Object.keys(r.byYear).sort(), syms = r.legs.map((l) => l.sym);
   const lastYear = r.dates[r.dates.length - 1].slice(0, 4), divTot = r.events.reduce((a, e) => a + e.cash, 0);
@@ -1878,10 +1888,11 @@ function pfShow(x) {
   const yStart = (y) => { const i = r.dates.findIndex((d) => d.slice(0, 4) === y); return i > 0 ? r.eq[i - 1] : cfg.cap; };
   const bars = years.map((y) => { const tot = syms.reduce((a, s) => a + (r.byYear[y][s] || 0), 0); return `<div class="pfbar"><span class="pfy">${y}${y === lastYear || y === r.dates[0].slice(0, 4) ? `<small>${lab("一部", "part")}</small>` : ""}</span><div class="pftrack" title="${fmtUsd(tot)}">${syms.map((s, j) => (r.byYear[y][s] ? `<i style="width:${(r.byYear[y][s] / ymax) * 100}%;background:${cols[j % cols.length]}"></i>` : "")).join("")}</div><span class="pfamt">${fmtUsd(tot)}</span></div>`; }).join("");
   el.innerHTML = `<div class="rh"><h1 data-noi18n>${esc(name)}</h1><span class="meta n">${r.dates[0]} 〜 ${r.dates[r.dates.length - 1]} · ${lab({ none: "リバランスなし", month: "毎月リバランス", quarter: "四半期ごとにリバランス", year: "毎年リバランス" }[cfg.rebal], { none: "no rebalancing", month: "monthly rebalancing", quarter: "quarterly rebalancing", year: "yearly rebalancing" }[cfg.rebal])} · ${cfg.reinvest ? lab("配当は再投資", "dividends reinvested") : lab("配当は受け取り", "dividends taken as cash")}${r.timing ? ` · ${lab("戦略：", "rule: ")}${esc(r.timing)}${lab("（", " (")}${cfg.timing.sigSym ? lab(`${esc(cfg.timing.sigSym)} の信号で`, `signal from ${esc(cfg.timing.sigSym)}`) : lab("各銘柄に", "on each holding")}${lab("）", ")")}` : ""} · ${lab("片道", "")} ${cfg.cost} bps${en ? " per side" : ""}</span></div>
-   <div class="kpis">${k(lab("最終評価額", "Final value"), fmtUsd(vEnd), "", bn ? vs(0, bn.eq[bn.eq.length - 1], fmtUsd) : "")}${(() => { const sp = shortPeriod(r.dates), f = sp ? "total" : "cagr"; return k(sp ? lab("期間のリターン", "Period return") : "CAGR", sgnPct(m[f]), cls(m[f]), [base ? `${lab("戦略なし", "Without rule")} ${sgnPct(base.m[f])}` : "", bn ? `${esc(bn.sym)} ${sgnPct(bn.m[f])} · ${lab("差", "diff")} <span class="${cls(m[f] - bn.m[f])}">${sgnPt(m[f] - bn.m[f])}</span>` : "", sp ? `CAGR ${sgnPct(m.cagr)}${lab("（1 年未満は年率にすると大きく振れます）", " (annualizing under one year swings widely)")}` : ""].filter(Boolean).join("<br>")); })()}${k(lab("最大ドローダウン", "Max drawdown"), fmtPct(m.mdd), "dn", [base ? `${lab("戦略なし", "Without rule")} ${fmtPct(base.m.mdd)}` : "", bn ? `${esc(bn.sym)} ${fmtPct(bn.m.mdd)}` : ""].filter(Boolean).join("<br>"))}${k(lab("シャープレシオ", "Sharpe ratio"), fmtNum(m.sharpe), "", [base ? `${lab("戦略なし", "Without rule")} ${fmtNum(base.m.sharpe)}` : "", bn ? `${esc(bn.sym)} ${fmtNum(bn.m.sharpe)}` : ""].filter(Boolean).join("<br>"))}${k(lab("受け取った配当の合計", "Total dividends"), fmtUsd(divTot), "", cfg.reinvest ? lab("すべて再投資", "all reinvested") : lab("ポートフォリオの外に受け取り", "paid out of the portfolio"))}${k(lab("直近 1 年の配当", "Dividends, last 12 months"), fmtUsd(ttm), "", `${lab("評価額に対して", "of current value")} ${fmtPct(ttm / vEnd, 2)} · ${lab("初期資金に対して", "of starting capital")} ${fmtPct(ttm / cfg.cap, 2)}`)}</div>
+   <div class="kpis">${k(lab("最終評価額", "Final value"), fmtUsd(vEnd), "", bn ? vs(0, bn.eq[bn.eq.length - 1], fmtUsd) : "")}${(() => { const sp = shortPeriod(r.dates), f = sp ? "total" : "cagr"; return k(sp ? lab("期間のリターン", "Period return") : "CAGR", sgnPct(m[f]), cls(m[f]), [base ? `${lab("戦略なし", "Without rule")} ${sgnPct(base.m[f])}` : "", bn ? `${esc(bn.sym)} ${sgnPct(bn.m[f])} · ${lab("差", "diff")} <span class="${cls(m[f] - bn.m[f])}">${sgnPt(m[f] - bn.m[f])}</span>` : "", sp ? `CAGR ${sgnPct(m.cagr)}${lab("（1 年未満は年率にすると大きく振れます）", " (annualizing under one year swings widely)")}` : ""].filter(Boolean).join("<br>")); })()}${k(lab("最大ドローダウン", "Max drawdown"), fmtPct(m.mdd), "dn", [base ? `${lab("戦略なし", "Without rule")} ${fmtPct(base.m.mdd)}` : "", bn ? `${esc(bn.sym)} ${fmtPct(bn.m.mdd)}` : ""].filter(Boolean).join("<br>"))}${k(lab("シャープレシオ", "Sharpe ratio"), fmtNum(m.sharpe), "", [base ? `${lab("戦略なし", "Without rule")} ${fmtNum(base.m.sharpe)}` : "", bn ? `${esc(bn.sym)} ${fmtNum(bn.m.sharpe)}` : ""].filter(Boolean).join("<br>"))}${mt ? k(lab("配当込みの成果", "Total return incl. dividends"), sgnPct(shortPeriod(r.dates) ? mt.total : mt.cagr), cls(mt.total), `${shortPeriod(r.dates) ? lab("期間のリターン", "period return") : lab("年率（CAGR）", "a year (CAGR)")} · ${lab("評価額＋受け取った配当", "value + dividends paid")} ${fmtUsd(vEnd + r.paid)}` + (bn ? `<br>${esc(bn.sym)} ${sgnPct(shortPeriod(r.dates) ? bn.m.total : bn.m.cagr)}` : "")) : ""}${k(lab("受け取った配当の合計", "Total dividends"), fmtUsd(divTot), "", cfg.reinvest ? lab("すべて再投資", "all reinvested") : lab("ポートフォリオの外に受け取り", "paid out of the portfolio"))}${k(lab("直近 1 年の配当", "Dividends, last 12 months"), fmtUsd(ttm), "", `${lab("評価額に対して", "of current value")} ${fmtPct(ttm / vEnd, 2)} · ${lab("初期資金に対して", "of starting capital")} ${fmtPct(ttm / cfg.cap, 2)}`)}</div>
    ${(() => { const want = cfg.from || "", got = r.dates[0]; if (!(want && got > want) && !(!want && r.firsts.some((f) => f.first < r.late.first))) return ""; const lim = r.firsts.filter((f) => f.first > (want || "0000")).sort((a, b) => (a.first < b.first ? 1 : -1)); return `<p class="sample-note pfsec">${want ? lab(`開始日に ${want} を指定しましたが、${lim.map((f) => `${esc(f.sym)} のデータは ${f.first} から`).join("、")}しかないため、すべての銘柄がそろう ${got} から計算しています。`, `You set the start to ${want}, but ${lim.map((f) => `${esc(f.sym)} has data only from ${f.first}`).join(", ")}, so the run starts on ${got}, the first day every holding has prices.`) : lab(`${esc(r.late.sym)} のデータが ${r.late.first} からなので、すべての銘柄がそろう ${got} から計算しています。`, `${esc(r.late.sym)} has data only from ${r.late.first}, so the run starts on ${got}, the first day every holding has prices.`)}</p>`; })()}
    <div class="pfsec pfuse"><button type="button" class="b" data-pf-asym>${lab("このポートフォリオをバックテストの銘柄にする", "Use this portfolio as a symbol in Backtest")}</button><span class="help">${lab("配当を再投資した値動きを 1 本の銘柄にして、移動平均クロスや言葉で作ったルールなど、どの戦略でも試せるようにします。", "Turns the portfolio's dividends-reinvested value into one symbol, so any strategy (moving-average cross, rules from words, cards) can be tested on it.")}</span></div>
    ${r.timing ? `<p class="help pfsec">${lab("保有していた期間の割合：", "Time invested: ")}${r.legs.map((l, j) => `${esc(l.sym)} ${fmtPct(r.exposure[j], 0)}`).join(" · ")} · ${lab(`現金との切り替え ${r.switches} 回`, `${r.switches} switches to or from cash`)}${cfg.cashRate ? lab(` · 現金の金利 年 ${cfg.cashRate}%`, ` · cash yield ${cfg.cashRate}% a year`) : lab(" · 現金の金利は 0%", " · cash earns 0%")}</p>` : ""}
+   ${r.legs.some((l) => divState(l.sym) === "adj") ? `<p class="help pfsec">${lab(`${r.legs.filter((l) => divState(l.sym) === "adj").map((l) => esc(l.sym)).join("・")} は配当調整済みの価格なので、配当は値動きに含まれています。配当を二重に足さず、受け取った額にも数えていません${cfg.reinvest ? "" : "（「受け取る」でも再投資と同じ扱いになります）"}。`, `${r.legs.filter((l) => divState(l.sym) === "adj").map((l) => esc(l.sym)).join(", ")}: dividend-adjusted prices already include dividends, so none are added or counted as received${cfg.reinvest ? "" : " (“take as cash” acts like reinvesting for these)"}.`)}</p>` : ""}
    ${(x.noDiv || []).length ? `<p class="sample-note">${lab(`${x.noDiv.join("・")} は配当の履歴を取り込めていないため、配当ゼロとして計算しています。`, `${x.noDiv.join(", ")}: dividend history not loaded, computed as paying no dividends.`)}</p>` : ""}
    ${syms.some((s) => state.divs[s] && !state.divs[s].divs.length) ? `<p class="help pfsec">${lab(`${syms.filter((s) => state.divs[s] && !state.divs[s].divs.length).join("・")} は配当の記録がない銘柄として計算しています（取得済み）。`, `${syms.filter((s) => state.divs[s] && !state.divs[s].divs.length).join(", ")}: dividend history fetched, no payments on record.`)}</p>` : ""}
    <div class="pfsec"><h2>${lab("資産推移", "Value over time")}</h2><div class="readout" id="pf-ro"></div><div class="chart"><svg id="pf-svg" tabindex="0" role="img" aria-label="${lab("資産推移のグラフ", "Value chart")}"></svg></div></div>
@@ -1937,7 +1948,10 @@ $("#pf-root").addEventListener("click", (e) => {
 async function pfAsSymbol() {
   const en = I18N.lang === "en", c = { ...PF.cfg, reinvest: true, timing: { src: "" } }, r = pfBacktest(c, true);
   if (!r) { toast(en ? "Run the portfolio first." : "先にポートフォリオを計算してください。"); return; }
-  const sym = "PF:" + r.legs.map((l, k) => l.sym + Math.round(r.W[k] * 100)).join("+");
+  // The name carries the rebalancing and a short hash of every setting, so different portfolios never overwrite each other.
+  const idSrc = JSON.stringify([r.legs.map((l, k) => [l.sym, Math.round(r.W[k] * 1e6)]), c.rebal, c.cost, r.dates[0], r.dates[r.dates.length - 1]]);
+  let hh = 2166136261; for (let i = 0; i < idSrc.length; i++) hh = Math.imul(hh ^ idSrc.charCodeAt(i), 16777619) >>> 0;
+  const sym = "PF:" + r.legs.map((l, k) => l.sym + Math.round(r.W[k] * 100)).join("+") + "/" + { none: "N", month: "M", quarter: "Q", year: "Y" }[c.rebal] + "-" + hh.toString(16).slice(0, 4);
   const rows = r.dates.map((d, i) => { const v = Math.round((r.eq[i] / c.cap) * 100 * 1e4) / 1e4; return { date: d, open: v, high: v, low: v, close: v, volume: 0 }; });
   const sep = en ? ", " : "、", parts = [r.legs.map((l, k) => `${l.sym} ${Math.round(r.W[k] * 100)}%`).join(" + "), { none: en ? "no rebalancing" : "リバランスなし", month: en ? "monthly rebalancing" : "毎月リバランス", quarter: en ? "quarterly rebalancing" : "四半期リバランス", year: en ? "yearly rebalancing" : "毎年リバランス" }[c.rebal], en ? "dividends reinvested" : "配当再投資", todayStr()];
   const meta = { basis: "portfolio", source: en ? `Portfolio (${parts.join(sep)})` : `ポートフォリオ（${parts.join(sep)}）` };
@@ -1950,9 +1964,15 @@ async function pfAsSymbol() {
 }
 // Dividend history of a holding: "ok" (fetched, possibly with no payments), "none" (synthetic or a portfolio
 // symbol, whose value already includes dividends), or "missing" (never fetched, or the fetch failed).
+// "adj": prices already include dividends (dividend-adjusted CSV, or a portfolio symbol): never add them again.
+// "none": synthetic data. "unknown": a CSV whose price basis is not known: dividends are not added.
+// Only "ok" adds dividends; "missing" means price-only data whose history is not loaded.
 function divState(sym) {
-  if (state.divs[sym]) return "ok";
-  const b = (state.meta[sym] || {}).basis; return b === "sample" || b === "portfolio" ? "none" : "missing";
+  const b = (state.meta[sym] || {}).basis;
+  if (b === "sample") return "none";
+  if (b === "adj" || b === "portfolio") return "adj";
+  if (b === "unk") return "unknown";
+  return state.divs[sym] ? "ok" : "missing";
 }
 function pfStale(html) {
   PF.last = null; const el = $("#pf-res");
@@ -1961,7 +1981,7 @@ function pfStale(html) {
 async function pfGo() {
   {
     pfRead();
-    const en = I18N.lang === "en", need = PF.cfg.legs.map((l) => l.sym).filter((x) => x && state.series[x] && !state.divs[x]);
+    const en = I18N.lang === "en", need = [...PF.cfg.legs.map((l) => l.sym), PF.cfg.bench].filter((x) => x && state.series[x] && divState(x) === "missing" && !PF.divErr[x]);
     if (need.length && state.mcp) {
       const btn = $("#pf-run"); btn.disabled = true;
       for (const s of need) { $("#pf-log").textContent = en ? `Fetching dividend history for ${s}…` : `${s} の配当の履歴を取得中…`; try { await loadDividends(s); delete PF.divErr[s]; } catch (e) { console.warn(e); PF.divErr[s] = fmpMsg(e); } }
@@ -1969,10 +1989,10 @@ async function pfGo() {
     }
     const lab = (j, e2) => (en ? e2 : j);
     const syms = [...new Set([...PF.cfg.legs.map((l) => l.sym).filter(Boolean), ...(PF.cfg.bench ? [PF.cfg.bench] : [])])].filter((s) => state.series[s]);
-    const miss = syms.filter((s) => divState(s) === "missing"), mkey = miss.slice().sort().join(",");
+    const miss = syms.filter((s) => divState(s) === "missing" || divState(s) === "unknown"), mkey = miss.slice().sort().join(",");
     $("#pf-msg").textContent = "";
     if (miss.length && PF.noDivOk !== mkey) {
-      pfStale(`<div class="pfneed"><p>${lab(`${miss.join("・")} の配当の履歴を取り込めていません。このまま計算すると配当をゼロとして扱うため、高配当の銘柄では結果が大きく変わります。`, `Dividend history for ${miss.join(", ")} is not loaded. Running now treats their dividends as zero, which can change the result a lot for high-yield funds.`)}</p><button type="button" class="b sm" data-pf-divs="${esc(miss.join(","))}">${lab("配当の履歴を取り込む", "Fetch dividend history")}</button> <button type="button" class="b sm g" data-pf-nodiv="${esc(mkey)}">${lab("配当なしとして計算する", "Run without their dividends")}</button></div>`);
+      pfStale(`<div class="pfneed"><p>${lab(`${miss.join("・")} の配当を計算に入れられません（${miss.map((s) => divState(s) === "unknown" ? `${s}：CSV の価格の基準が不明` : `${s}：配当の履歴を取り込めていない`).join("、")}）。このまま計算すると配当をゼロとして扱うため、高配当の銘柄では結果が大きく変わります。`, `Dividends for ${miss.join(", ")} cannot be included (${miss.map((s) => divState(s) === "unknown" ? `${s}: CSV price basis unknown` : `${s}: dividend history not loaded`).join("; ")}). Running now treats them as paying none, which can change the result a lot for high-yield funds.`)}</p><button type="button" class="b sm" data-pf-divs="${esc(miss.filter((s) => divState(s) === "missing").join(","))}"${miss.some((s) => divState(s) === "missing") ? "" : " hidden"}>${lab("配当の履歴を取り込む", "Fetch dividend history")}</button> <button type="button" class="b sm g" data-pf-nodiv="${esc(mkey)}">${lab("配当なしとして計算する", "Run without their dividends")}</button></div>`);
       return;
     }
     const x = pfRun();
@@ -2059,7 +2079,7 @@ document.addEventListener("langchange", () => { if (!$("#v-pg").hidden) renderPg
 // On narrow screens the open tab can sit past the right edge of the scrolling tab bar: bring it into view.
 { const nav = document.querySelector('nav[role="tablist"]'), t = nav && nav.querySelector('[aria-selected="true"]');
   if (nav && t && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, t.offsetLeft - nav.offsetLeft - 16); }
-if (/[?&]debug\b/.test(location.search)) window.__lab = { state, run, vsBhNotes, benchLag, pfRun, divState, metrics, cardRun, cardsLoad, CARDS, PF, pfBacktest };
+if (/[?&]debug\b/.test(location.search)) window.__lab = { state, run, vsBhNotes, benchLag, pfRun, divState, metrics, loadDividends, pfAsSymbol, cardRun, cardsLoad, CARDS, PF, pfBacktest };
 updateStratUI();
 kpiSkeleton();
 document.addEventListener("click", (e) => { if (e.target.closest("#reopen")) location.reload(); });

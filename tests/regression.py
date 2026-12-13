@@ -44,6 +44,7 @@ CASES = r"""
   const ok = r.res.log.every((L2, k) => near(L2.cash + L2.sh * s.close[s.date.indexOf(r.res.dates[k])], r.res.eq[k], 1e-6));
   check("daily log matches equity", ok, null);
   // 7. dividends in the single-symbol engine: $5 a share on 2026-12-04, reinvested at that close
+  L.state.meta.SAMPLE.basis = "price"; // pretend SAMPLE is price-only data with a dividend history
   L.state.divs.SAMPLE = { divs: [["2026-12-04", 5]] };
   const c = (d) => s.close[s.date.indexOf(d)], o = (d) => s.open[s.date.indexOf(d)];
   r = run({ strat: "bh", div: true });
@@ -58,7 +59,7 @@ CASES = r"""
   L.state.divs.SAMPLE = { divs: [["2026-12-07", 5]] };
   r = run({ strat: "sma", cap: 1e7, cost: 100, div: true });
   check("strategy in cash on ex-date gets nothing", r.res.divs.length === 0 && near(r.m.fin, 9868055.65, 0.05), [r.res.divs.length, r.m.fin]);
-  delete L.state.divs.SAMPLE;
+  delete L.state.divs.SAMPLE; L.state.meta.SAMPLE.basis = "sample";
   // 6. portfolio of SAMPLE 100%, 2026-11-02 to 2026-12-11 (reviewer's check)
   const pfc = { legs: [{ sym: "SAMPLE", w: 100 }], rebal: "none", reinvest: true, bench: "", cap: 100000, cost: 0, from: "2026-11-02", to: "2026-12-11", timing: { src: "" } };
   const P = L.PF, keep = P.cfg;
@@ -75,6 +76,59 @@ CASES = r"""
   check("pf needs 30 trading days", x === null, x && x.r.dates.length);
   P.cfg = keep;
   check("SAMPLE dividends count as known", L.divState("SAMPLE") === "none", L.divState("SAMPLE"));
+  // 8. code review 2026-12-12 (R01-R07)
+  const D = s.date.filter((d) => d >= "2025-01-02" && d <= "2025-02-28");
+  const mk = (cl) => ({ date: D.slice(), open: cl.slice(), high: cl.slice(), low: cl.slice(), close: cl.slice(), volume: D.map(() => 0) });
+  const put = (sym, cl, basis) => { L.state.series[sym] = mk(cl); L.state.meta[sym] = { basis }; };
+  const base2 = { rebal: "none", reinvest: true, bench: "", cap: 100000, cost: 0, from: "", to: "", timing: { src: "" } };
+  // R01: the comparison symbol is plain buy and hold even when a timing rule keeps the portfolio in cash
+  put("DN", D.map((_, i) => 100 - i * 0.3), "price"); L.state.divs.DN = { divs: [] };
+  L.state.rules.push({ id: "rule:never", name: "never", rule: { name: "never", entry: { cmp: [{ ind: "close" }, "<", 0] }, exit: null } });
+  P.cfg = { ...base2, legs: [{ sym: "DN", w: 100 }], bench: "DN", timing: { src: "rule:never", sigSym: "", lag: 1 } }; x = L.pfRun();
+  const lastDN = L.state.series.DN.close[D.length - 1], firstDN = L.state.series.DN.close[0];
+  check("R01 portfolio sits in cash", near(x.m.fin, 100000, 1e-6), x.m.fin);
+  check("R01 benchmark is buy and hold", near(x.bn.eq[x.bn.eq.length - 1], 100000 * lastDN / firstDN, 1e-6), x.bn.eq[x.bn.eq.length - 1]);
+  L.state.rules = L.state.rules.filter((q) => q.id !== "rule:never");
+  // R02: dividend-adjusted prices never get dividends added again
+  put("ADJ", D.map(() => 100), "adj"); L.state.divs.ADJ = { divs: [[D[10], 2]] };
+  P.cfg = { ...base2, legs: [{ sym: "ADJ", w: 100 }] }; x = L.pfRun();
+  check("R02 adjusted prices: no double count (portfolio)", near(x.m.fin, 100000, 1e-6), x.m.fin);
+  check("R02 adjusted prices: no double count (backtest)", L.divState("ADJ") === "adj", L.divState("ADJ"));
+  put("UNK", D.map(() => 100), "unk");
+  check("R02 unknown basis is not 'ok'", L.divState("UNK") === "unknown", L.divState("UNK"));
+  // R07: dividends taken as cash still count in the total-return figure
+  put("PAY", D.map(() => 100), "price"); L.state.divs.PAY = { divs: [[D[10], 2]] };
+  P.cfg = { ...base2, legs: [{ sym: "PAY", w: 100 }], reinvest: false }; x = L.pfRun();
+  check("R07 value excludes paid dividends", near(x.m.fin, 100000, 1e-6), x.m.fin);
+  check("R07 total return includes them", near(x.mt.fin, 102000, 1e-6), x.mt.fin);
+  // R05: rebalancing cost is charged on the trades actually made
+  put("AAA", D.map((d) => (d.slice(0, 7) === "2025-01" && D.indexOf(d) < D.findIndex((q) => q.slice(0, 7) === "2025-02") - 1 ? 100 : 200)), "price"); L.state.divs.AAA = { divs: [] };
+  put("BBB", D.map(() => 100), "price"); L.state.divs.BBB = { divs: [] };
+  P.cfg = { ...base2, legs: [{ sym: "AAA", w: 80 }, { sym: "BBB", w: 20 }], rebal: "month", cost: 100 }; x = L.pfRun();
+  const a0 = 80000 / 1.01 / 100, b0 = 20000 / 1.01 / 100, A = a0 * 200, B = b0 * 100, v0 = A + B;
+  let tv = v0; for (let k = 0; k < 100; k++) tv = v0 - 0.01 * (Math.abs(0.8 * tv - A) + Math.abs(0.2 * tv - B));
+  check("R05 rebalance cost on traded amount", near(x.m.fin, tv, 1e-6), [x.m.fin, tv]);
+  P.cfg = keep;
+  // R04: in the portfolio (fills at the close) stops are measured from the close fill price
+  const S4 = { date: ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07", "2025-01-08"], open: [101, 100, 105, 80, 80], high: [101, 120, 105, 80, 80], low: [101, 100, 105, 80, 80], close: [101, 120, 105, 80, 80], volume: [0, 0, 0, 0, 0] };
+  const R4 = { name: "s", entry: { cmp: [{ ind: "close" }, ">", 0] }, exit: "none", stopLossPct: 10 };
+  check("R04 stop from close fill", window.RULES.signals(S4, R4, null, 1, "close")[2] === 0, window.RULES.signals(S4, R4, null, 1, "close"));
+  check("R04 stop from open fill (Backtest) unchanged", window.RULES.signals(S4, R4, null, 1)[2] === 1, window.RULES.signals(S4, R4, null, 1));
+  for (const k of ["DN", "ADJ", "UNK", "PAY", "AAA", "BBB"]) { delete L.state.series[k]; delete L.state.meta[k]; delete L.state.divs[k]; }
+  return out;
+})()
+"""
+R03 = r"""
+(async () => {
+  const L = window.__lab, out = [], keep = L.state.mcp;
+  const tryWith = async (answer) => { L.state.mcp = { callTool: async () => answer }; delete L.state.divs.ZZZ; try { await L.loadDividends("ZZZ"); return L.state.divs.ZZZ ? "saved " + JSON.stringify(L.state.divs.ZZZ.divs) : "none"; } catch (e) { return "threw"; } };
+  out.push({ name: "R03 isError answer is a failure", ok: (await tryWith({ isError: true, content: [{ type: "text", text: "Fetch failed" }] })) === "threw" });
+  out.push({ name: "R03 answer without a list is a failure", ok: (await tryWith({ content: [{ type: "text", text: "hello" }] })) === "threw" });
+  const empty = await tryWith({ content: [{ type: "text", text: "[]" }] });
+  out.push({ name: "R03 empty list = no dividends", ok: empty === "saved []", got: empty });
+  const one = await tryWith({ content: [{ type: "text", text: JSON.stringify([{ symbol: "ZZZ", date: "2025-03-01", adjDividend: 0.5 }]) }] });
+  out.push({ name: "R03 normal answer parsed", ok: one === 'saved [["2025-03-01",0.5]]', got: one });
+  L.state.mcp = keep; delete L.state.divs.ZZZ;
   return out;
 })()
 """
@@ -84,6 +138,7 @@ with sync_playwright() as p:
     pg.goto(URL)
     pg.wait_for_function("window.__lab && window.__lab.state.series.SAMPLE", timeout=60000)
     res = pg.evaluate(CASES)
+    res += pg.evaluate(R03)
     b.close()
 bad = [r for r in res if not r["ok"]]
 for r in res:
