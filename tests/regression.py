@@ -48,10 +48,13 @@ CASES = r"""
   const P = L.PF, keep = P.cfg;
   P.cfg = pfc; let x = L.pfRun();
   check("pf final value, 0 bps", near(x.m.fin, 102389.56, 0.01), x.m.fin);
-  check("pf Sharpe, 0 bps", near(x.m.sharpe, 1.2329, 1e-3), x.m.sharpe);
+  check("pf Sharpe, 0 bps (30 returns incl. day one)", near(x.m.sharpe, 1.2128, 1e-3), x.m.sharpe);
   P.cfg = { ...pfc, cost: 100 }; x = L.pfRun();
   check("pf buy cost like single engine (cap / 1.01)", near(x.m.fin, 102389.56 / 1.01, 0.05), x.m.fin);
-  check("pf Sharpe includes day-one cost", near(x.m.sharpe, 0.72, 0.02), x.m.sharpe);
+  check("pf Sharpe includes day-one cost", near(x.m.sharpe, 0.7287, 1e-3), x.m.sharpe);
+  P.cfg = { ...pfc, cost: 5 }; x = L.pfRun();
+  check("pf Sharpe, 5 bps", near(x.m.sharpe, 1.1888, 1e-3), x.m.sharpe);
+  check("pf final value, 5 bps", near(x.m.fin, 102338.39, 0.01), x.m.fin);
   P.cfg = { ...pfc, to: "2026-11-30" }; x = L.pfRun();
   check("pf needs 30 trading days", x === null, x && x.r.dates.length);
   P.cfg = keep;
