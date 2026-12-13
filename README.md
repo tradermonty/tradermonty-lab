@@ -3,12 +3,16 @@
 Source of the TraderMonty Lab Claude artifact: in-browser backtesting, a strategy builder (rules from words),
 strategy cards, a dividend-aware portfolio backtest and a Playground of data-free calculators.
 
+- Live page: https://claude.ai/artifact/LHAtMkqQJebsXiZw4Cy1Da
+- Storage engine: [Ake](https://github.com/shiguredo/ake) by Shiguredo (browser Iceberg storage on OPFS; falls back to IndexedDB)
+- Methods: [Claude Trading Skills](https://github.com/tradermonty/claude-trading-skills)
+
 - `index.html`, `app.js` — page and engine
 - `rules.js` — rule DSL (checker, signals, word renderer, Claude prompt)
 - `reader.js` — "Read this result with Claude" prompts and parsing
 - `i18n.js` — Japanese → English translation of the rendered page
 - `data/` — strategy cards, idea notebook, breadth CSV (no price data is bundled)
-- `ake/` — self-hosted build of @shiguredo/ake (see its LICENSE)
+- `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.6 (see `ake/LICENSE`)
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
 
 ## Tests
