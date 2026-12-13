@@ -11,7 +11,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - `rules.js` — rule DSL (checker, signals, word renderer, Claude prompt)
 - `reader.js` — "Read this result with Claude" prompts and parsing
 - `i18n.js` — Japanese → English translation of the rendered page
-- `data/` — strategy cards, idea notebook, breadth CSV (no price data is bundled)
+- `data/` — strategy cards, idea notebook, breadth CSV, `cts-skills.json` (strategy-design notes condensed from Claude Trading Skills, used by My cards); no price data is bundled
 - `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.6 (see `ake/LICENSE.txt`)
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
 

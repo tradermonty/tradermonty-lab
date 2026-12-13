@@ -247,5 +247,5 @@ Design principles from the skill: keep one main hypothesis; name a control and a
     return { rule, summary: typeof v.summary === "string" ? v.summary.slice(0, 400) : "", cautions: strs(v.cautions), unsupported: strs(v.unsupported) };
   }
 
-  window.RULES = { check, usesBreadth, signals, render, prompt, parseAnswer };
+  window.RULES = { check, usesBreadth, signals, render, prompt, parseAnswer, SPEC };
 })();

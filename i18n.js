@@ -62,7 +62,7 @@
     "FMP の配当の履歴で、受け取った配当をその日の終値で再投資します。履歴がなければ、実行するときに取り込みます。": "Uses FMP dividend history; dividends received are reinvested at that day's close. Missing history is fetched when you run.",
     "バックテスト：FMP の株価は分割を調整済みです。「配当・分配金を含める」をオンにすると、権利落ち日に保有していた株数分の配当を受け取り、その日の終値で再投資します。現金の金利と税金は計算に入れていません。シグナルは配当を含まない株価で判定します。": "Backtest: FMP prices are split-adjusted. With “Include dividends” on, shares held on the ex-date receive the dividend, reinvested at that day's close. Interest on cash and taxes are not modeled. Signals use prices without dividends.",
     "この銘柄はポートフォリオの評価額です。始値・高値・安値も終値と同じ値なので、高値や安値を使うルールは本来の値動きを再現できません。約定もその日の評価額です。": "This symbol is a portfolio's value. Its open, high and low equal the close, so rules that use highs or lows cannot reproduce real price action. Fills are at that day's value.",
-    "勝率": "Win rate", "保有比率": "Time in market", "期間のうち保有した日": "Share of days invested",
+    "カードにする": "Make a card", "勝率": "Win rate", "保有比率": "Time in market", "期間のうち保有した日": "Share of days invested",
     "資産推移": "Equity", "ドローダウン": "Drawdown", "年別": "Yearly", "月別": "Monthly", "取引履歴": "Trades", "SMA の比較": "SMA grid",
     "同じ銘柄の買い持ち": "Buy & hold, same symbol", "目盛": "Scale", "線形": "Linear", "対数": "Log",
     "資産推移のグラフ。左右の矢印キーで日付を動かせます。": "Equity chart. Use the left and right arrow keys to move the date.",

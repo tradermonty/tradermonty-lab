@@ -1,0 +1,87 @@
+{
+ "source": "https://github.com/tradermonty/claude-trading-skills",
+ "commit": "1223c90",
+ "note": "Condensed from each skill's SKILL.md for strategy design in TraderMonty Lab. Not the full skills.",
+ "skills": [
+  {
+   "id": "trade-hypothesis-ideator",
+   "role": {
+    "ja": "アイデア帳（116 のレシピ）から仮説を立てる",
+    "en": "Turn evidence into ranked hypotheses using 116 sourced recipes"
+   },
+   "guide": "One main hypothesis per strategy. Name a control (comparator) and a falsifier (kill criterion) before testing. Thresholds in recipes are starting points, not tuned values. Prefer pursue/park/reject decisions."
+  },
+  {
+   "id": "edge-strategy-designer",
+   "role": {
+    "ja": "エッジの考えを売買ルールの案にする",
+    "en": "Turn an edge concept into strategy draft variants"
+   },
+   "guide": "Write the edge as a one-sentence mechanism (why the inefficiency exists). Offer a few variants (core, conservative, research probe) instead of one; keep entry, exit and risk explicit."
+  },
+  {
+   "id": "edge-strategy-reviewer",
+   "role": {
+    "ja": "戦略の案を 8 つの観点で審査する",
+    "en": "Review a draft on 8 criteria: PASS / REVISE / REJECT"
+   },
+   "guide": "Criteria: edge plausibility, overfitting risk (few filters, no oddly precise thresholds), sample size (enough trades a year), regime dependency, exit calibration (stop, reward-to-risk), risk concentration, execution realism, invalidation quality."
+  },
+  {
+   "id": "backtest-expert",
+   "role": {
+    "ja": "バックテストを厳しく確かめる",
+    "en": "Validate backtests by trying to break them"
+   },
+   "guide": "State the edge in one sentence. Test 5-10+ years across bull and bear regimes. Punish with 1.5-2x costs when trading often. Prefer parameter plateaus to a single best value. Beware too few trades, many tuned parameters and look-ahead."
+  },
+  {
+   "id": "exit-manager",
+   "role": {
+    "ja": "損切り・利食い・時間・地合いで手じまう",
+    "en": "Exit rules: stop loss, take profit, trailing stop, time and regime exits"
+   },
+   "guide": "Every entry needs a defined way out. Regime exits use breadth or a long moving average. Do not add exits the trader did not ask for unless the entry is a one-day event."
+  },
+  {
+   "id": "market-breadth-analyzer",
+   "role": {
+    "ja": "市場の広がり（ブレドス）で地合いを測る",
+    "en": "Market breadth health from the public breadth CSV"
+   },
+   "guide": "Breadth = share of S&P 500 stocks above their 50- or 200-day average. Broad participation supports holding equities; narrowing breadth warns of weakness. Data starts later than prices and uses today's index members (survivorship bias)."
+  },
+  {
+   "id": "ftd-detector",
+   "role": {
+    "ja": "フォロースルー・デイで底入れを確かめる",
+    "en": "Follow-Through Day signals for bottom confirmation"
+   },
+   "guide": "After a correction, a rally attempt is confirmed by a strong up day on higher volume 4-7 days in. On this page approximate with daily return and volume conditions on one symbol."
+  },
+  {
+   "id": "volatility-target-sizer",
+   "role": {
+    "ja": "値動きの大きさに合わせて持つ量を決める",
+    "en": "Size holdings to a volatility target"
+   },
+   "guide": "Sizing, not a signal. This page is all-in or cash, so volatility targeting cannot be expressed: list it as unsupported and, if useful, approximate with a cash exit when short-term volatility is high."
+  },
+  {
+   "id": "quant-method-selector",
+   "role": {
+    "ja": "検証の統計手法を選ぶ",
+    "en": "Choose statistical validation methods"
+   },
+   "guide": "Use out-of-sample checks, compare to a simple baseline, and be wary of multiple testing: the more variants tried, the higher the bar."
+  },
+  {
+   "id": "strategy-pivot-designer",
+   "role": {
+    "ja": "行き詰まった戦略の作り直し",
+    "en": "Redesign a stalled strategy structurally"
+   },
+   "guide": "When tweaking parameters stops helping, change the structure (different signal family, holding period or exit) instead of tuning further."
+  }
+ ]
+}

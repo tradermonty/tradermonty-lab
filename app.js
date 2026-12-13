@@ -17,7 +17,7 @@ const STRAT = {
 };
 const STRAT_NAME = { sma: "移動平均クロス", rsi: "RSI 逆張り", bh: "買い持ち", b50: "Breadth 50日", b200: "Breadth 200日", b250: "Breadth 50+200日" };
 
-const state = { divs: {}, store: null, idb: null, ake: "init", backend: "init", series: {}, meta: {}, breadth: null, exps: [], last: null, mcp: null, dl: null, sample: null, rules: [], draft: null, cursor: null };
+const state = { divs: {}, store: null, idb: null, ake: "init", backend: "init", series: {}, meta: {}, breadth: null, exps: [], last: null, mcp: null, dl: null, sample: null, rules: [], mycards: [], draft: null, cursor: null };
 
 // ---------- UI helpers ----------
 function toast(msg) {
@@ -377,7 +377,7 @@ async function loadAll() {
       if (br.length) state.breadth = toBreadth(br);
       const have = new Set(state.exps.map((e) => e.id));
       const haveR = new Set(state.rules.map((x) => x.id));
-      for (const r of ex) { try { if (String(r.id).startsWith("div:")) { const o = JSON.parse(r.json); if (o && o.sym && Array.isArray(o.divs)) state.divs[o.sym] = { divs: o.divs, saved: r.saved_ms }; } else if (String(r.id).startsWith("rule:")) { if (!haveR.has(r.id)) { haveR.add(r.id); const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!RULES.check(o.rule).length) state.rules.push(o); } } else if (!have.has(r.id)) state.exps.push({ id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }); } catch { } }
+      for (const r of ex) { try { if (String(r.id).startsWith("div:")) { const o = JSON.parse(r.json); if (o && o.sym && Array.isArray(o.divs)) state.divs[o.sym] = { divs: o.divs, saved: r.saved_ms }; } else if (String(r.id).startsWith("card:")) { const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!state.mycards.some((x) => x.id === o.id) && !RULES.check(o.rule).length) state.mycards.push(o); } else if (String(r.id).startsWith("rule:")) { if (!haveR.has(r.id)) { haveR.add(r.id); const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!RULES.check(o.rule).length) state.rules.push(o); } } else if (!have.has(r.id)) state.exps.push({ id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }); } catch { } }
       state.rules.sort((a, b) => b.saved - a.saved); renderStratOptions();
       state.exps.sort((a, b) => b.saved - a.saved);
     } catch (e) { console.error(e); state.loadErr = e.message; state.backend = "mem"; }
@@ -1223,7 +1223,7 @@ async function removeSym(sym) {
   renderSymbols(); renderLib(); renderAkeInfo(); toast(sym + " を削除しました");
 }
 function backupJson() {
-  const out = { app: "cts-backtest-lab", version: 1, exported: new Date().toISOString(), prices: {}, meta: state.meta, breadth: state.breadth ? state.breadth.dates.map((d) => ({ date: d, ...state.breadth.map.get(d) })) : null, experiments: state.exps, rules: state.rules };
+  const out = { app: "cts-backtest-lab", version: 1, exported: new Date().toISOString(), prices: {}, meta: state.meta, breadth: state.breadth ? state.breadth.dates.map((d) => ({ date: d, ...state.breadth.map.get(d) })) : null, experiments: state.exps, rules: state.rules, mycards: state.mycards };
   for (const [s, d] of Object.entries(state.series)) out.prices[s] = { date: d.date, open: [...d.open], high: [...d.high], low: [...d.low], close: [...d.close], volume: [...d.volume] };
   return JSON.stringify(out);
 }
@@ -1250,6 +1250,7 @@ async function restoreJson(file) {
     if (added.length) await DB.putExps(added);
     renderStratOptions();
   }
+  if (Array.isArray(j.mycards)) { const added = []; for (const o of j.mycards) { if (!o || typeof o.id !== "string" || !o.id.startsWith("card:") || state.mycards.some((x) => x.id === o.id) || RULES.check(o.rule).length) continue; state.mycards.push(o); added.push(o); } if (added.length) await DB.putExps(added); }
   renderSymbols(); renderLib(); renderExps(); renderAkeInfo();
 }
 async function offerFile(filename, text, mime) {
@@ -1628,7 +1629,7 @@ const CARDS = { data: null, loading: null, filter: "all", open: null, live: new 
 function cardsLoad() {
   if (CARDS.data) return Promise.resolve(CARDS.data);
   if (!CARDS.loading) CARDS.loading = fetch("data/strategies.json").then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then((d) => { CARDS.data = (d.cards || []).filter((c) => c && c.id && c.rule && !RULES.check(c.rule).length); $("#n-cards").textContent = CARDS.data.length; return CARDS.data; })
+    .then((d) => { CARDS.data = (d.cards || []).filter((c) => c && c.id && c.rule && !RULES.check(c.rule).length).map((c) => ({ ...c, origin: "official" })); $("#n-cards").textContent = CARDS.data.length + state.mycards.length; return CARDS.data; })
     .catch((e) => { CARDS.loading = null; throw e; });
   return CARDS.loading;
 }
@@ -1668,6 +1669,7 @@ function cardChecks(c, m, mb) {
     if (k.check === "mdd_vs_bh") { text = en ? "Max drawdown is shallower than buy-and-hold" : "最大下落が、買い持ちより浅い"; if (m) { pass = m.mdd > mb.mdd; val = `${fmtPct(m.mdd)} / ${en ? "buy-and-hold" : "買い持ち"} ${fmtPct(mb.mdd)}`; } }
     else if (k.check === "cagr_gap") { text = en ? `CAGR is no more than ${k.max_pt} points below buy-and-hold` : `CAGR が買い持ちより ${k.max_pt} ポイント以上は低くない`; if (m) { pass = (m.cagr - mb.cagr) * 100 >= -k.max_pt; val = `${sgnPct(m.cagr)} / ${en ? "buy-and-hold" : "買い持ち"} ${sgnPct(mb.cagr)}`; } }
     else if (k.check === "trades") { text = en ? `At least ${k.min} closed trades` : `決済した取引が ${k.min} 回以上ある`; if (m) { pass = m.ntr >= k.min; val = en ? `${m.ntr} trades` : `${m.ntr} 回`; } }
+    else if (k.check === "trades_per_year") { text = en ? `At most ${k.max} closed trades a year on average` : `決済した取引が年平均 ${k.max} 回以下`; if (m) { const yrs = Math.max(0.1, (m.years || 1)); pass = m.ntr / yrs <= k.max; val = en ? `${(m.ntr / yrs).toFixed(1)} a year` : `年 ${(m.ntr / yrs).toFixed(1)} 回`; } }
     else if (k.check === "cagr") { text = en ? `CAGR is at least ${k.min_pct}%` : `CAGR が ${k.min_pct}% 以上`; if (m) { pass = m.cagr * 100 >= k.min_pct; val = sgnPct(m.cagr); } }
     else return null;
     return { text, pass, val };
@@ -1675,31 +1677,36 @@ function cardChecks(c, m, mb) {
 }
 function cardNums(c) {
   const r = cardRun(c);
-  if (r) return { src: "live", m: { cagr: r.m.cagr, mdd: r.m.mdd, ntr: r.m.ntr, sharpe: r.m.sharpe, exposure: r.res.exposure }, mb: { cagr: r.mb.cagr, mdd: r.mb.mdd, sharpe: r.mb.sharpe }, period: [r.res.dates[0], r.res.dates[r.res.dates.length - 1]] };
+  if (r) return { src: "live", m: { cagr: r.m.cagr, mdd: r.m.mdd, ntr: r.m.ntr, sharpe: r.m.sharpe, exposure: r.res.exposure, years: (Date.parse(r.res.dates[r.res.dates.length - 1]) - Date.parse(r.res.dates[0])) / 864e5 / 365.25 }, mb: { cagr: r.mb.cagr, mdd: r.mb.mdd, sharpe: r.mb.sharpe }, period: [r.res.dates[0], r.res.dates[r.res.dates.length - 1]] };
   const e = c.evidence; if (!e) return null;
   return { src: "card", m: e.strategy, mb: e.buy_and_hold, period: e.period, as_of: e.as_of };
 }
 function renderCards() {
   const root = $("#cards-root"), en = I18N.lang === "en";
   if (!CARDS.data) { root.innerHTML = `<p class="help">${en ? "Loading strategy cards…" : "戦略カードを読み込んでいます…"}</p>`; cardsLoad().then(renderCards).catch((e) => { root.innerHTML = `<p class="err">${esc(String(e.message || e))}</p>`; }); return; }
-  const c = CARDS.open && CARDS.data.find((x) => x.id === CARDS.open);
+  if (CARDS.open === "new") { root.innerHTML = mycComposer(); return; }
+  const c = CARDS.open && cardById(CARDS.open);
   root.innerHTML = c ? cardDetail(c) : cardList();
 }
 function cardList() {
-  const en = I18N.lang === "en", all = CARDS.data, f = CARDS.filter;
+  const en = I18N.lang === "en", f = CARDS.filter, og = CARDS.origin || "all";
+  const all = allCards().filter((x) => (og === "all" || (og === "mine" ? isMine(x) : !isMine(x))) && (!CARDS.fav || x.favorite));
   const cnt = (st) => all.filter((x) => st === "all" || x.status === st).length;
+  const ogn = (k) => allCards().filter((x) => k === "all" || (k === "mine" ? isMine(x) : !isMine(x))).length;
+  const ogf = [["all", "すべて", "All"], ["official", "公式", "Official"], ["mine", "マイカード", "My cards"]].map(([k, j, e]) => `<button type="button" data-co="${k}" aria-pressed="${og === k}">${en ? e : j}<span class="n">${ogn(k)}</span></button>`).join("") + `<button type="button" data-cfav aria-pressed="${!!CARDS.fav}">★ ${en ? "Favorites" : "お気に入り"}<span class="n">${allCards().filter((x) => x.favorite).length}</span></button>`;
   const fl = [["all", "すべて", "All"], ["hypothesis", "仮説", "Hypothesis"], ["backtested", "検証済み", "Backtested"], ["rejected", "見送り", "Rejected"]].map(([k, j, e]) => `<button type="button" data-cf="${k}" aria-pressed="${f === k}">${en ? e : j}<span class="n">${cnt(k)}</span></button>`).join("");
   const list = all.filter((x) => f === "all" || x.status === f);
   const tile = (c) => {
     const n = cardNums(c), lab = (j, e) => (en ? e : j);
     const nums = n ? `<div class="cnum"><div><small>CAGR</small><b class="${cls(n.m.cagr)}">${sgnPct(n.m.cagr)}</b><small>${lab("買い持ち", "B&H")} ${sgnPct(n.mb.cagr)}</small></div><div><small>${lab("最大下落", "Max DD")}</small><b>${fmtPct(n.m.mdd)}</b><small>${lab("買い持ち", "B&H")} ${fmtPct(n.mb.mdd)}</small></div><div><small>${lab("取引", "Trades")}</small><b>${n.m.ntr ?? n.m.trades}</b><small>${n.src === "live" ? lab("あなたのデータ", "your data") : lab("カードの記録", "card record")}</small></div></div>` : `<div class="cnone">${lab("まだ数字はありません。開くと、このブラウザのデータで計算します。", "No numbers yet. Open it to compute with the data in this browser.")}</div>`;
-    return `<button type="button" class="ccard" data-card="${esc(c.id)}"><div class="ctags">${statusBadge(c.status)}<span class="badge">${esc(c.symbol)}</span>${(c.data || []).includes("breadth") ? `<span class="badge">${en ? "Breadth" : "ブレドス"}</span>` : ""}</div><h2>${esc(L(c.name))}</h2><p>${esc(L(c.question))}</p>${nums}</button>`;
+    return `<button type="button" class="ccard${isMine(c) ? " mine" : ""}" data-card="${esc(c.id)}"><div class="ctags">${c.favorite ? `<span class="badge fav" aria-label="${en ? "Favorite" : "お気に入り"}">★</span>` : ""}${isMine(c) ? `<span class="badge my">${en ? "My card" : "マイカード"}</span>` : `<span class="badge">${en ? "Official" : "公式"}</span>`}${statusBadge(c.status)}<span class="badge">${esc(c.symbol)}</span>${(c.data || []).includes("breadth") ? `<span class="badge">${en ? "Breadth" : "ブレドス"}</span>` : ""}</div><h2>${esc(L(c.name))}</h2><p>${esc(L(c.question))}</p>${nums}</button>`;
   };
-  return `<div class="ch"><h1>${en ? "Strategy cards" : "戦略カード"}</h1><p>${en ? "Every strategy in the same format: the question it asks, the rule, and the test that rejects it, decided before looking at results. Open a card to compute it with the prices in this browser." : "どの戦略も同じ形で並べます。何を確かめたいか、ルール、そして結果を見る前に決めた「見送りの条件」です。開くと、このブラウザにある株価でその場で計算します。"}</p></div><div class="cflt" role="group" aria-label="${en ? "Filter by status" : "状態で絞る"}">${fl}</div><div class="cgrid">${list.map(tile).join("") || `<p class="help">${en ? "No cards in this group." : "この分類のカードはありません。"}</p>`}</div>`;
+  return `<div class="ch"><h1>${en ? "Strategy cards" : "戦略カード"}</h1><p>${en ? "Every strategy in the same format: the question it asks, the rule, and the test that rejects it, decided before looking at results. Open a card to compute it with the prices in this browser." : "どの戦略も同じ形で並べます。何を確かめたいか、ルール、そして結果を見る前に決めた「見送りの条件」です。開くと、このブラウザにある株価でその場で計算します。"}</p></div><div class="cacts"><button type="button" class="b p" data-myc-new>＋ ${en ? "Make a card with Claude" : "Claude と作る"}</button><button type="button" class="b" data-myc-imp>${en ? "Import cards (JSON)" : "カードを読み込む（JSON）"}</button>${state.mycards.length ? `<button type="button" class="b g" data-myc-exp>${en ? "Export my cards" : "マイカードを書き出す"}</button>` : ""}<input type="file" id="myc-file" accept=".json,application/json" hidden></div><div class="cflt" role="group" aria-label="${en ? "Filter by origin" : "種類で絞る"}">${ogf}</div><div class="cflt" role="group" aria-label="${en ? "Filter by status" : "状態で絞る"}">${fl}</div><div class="cgrid">${list.map(tile).join("") || `<p class="help">${og === "mine" && !state.mycards.length ? (en ? "No cards of your own yet. Press “Make a card with Claude”, or use “Make a card” on a saved rule in the Strategy builder." : "まだ自分のカードはありません。「Claude と作る」を押すか、戦略ビルダーで保存したルールの「カードにする」から作れます。") : en ? "No cards in this group." : "この分類のカードはありません。"}</p>`}</div>`;
 }
 function cardDetail(c) {
   const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), need = cardNeed(c), n = cardNums(c);
-  const chk = cardChecks(c, n && n.m.cagr != null ? { ...n.m, ntr: n.m.ntr ?? n.m.trades } : null, n && n.mb);
+  const yrs = n && n.period ? (Date.parse(n.period[1]) - Date.parse(n.period[0])) / 864e5 / 365.25 : 1;
+  const chk = cardChecks(c, n && n.m.cagr != null ? { years: yrs, ...n.m, ntr: n.m.ntr ?? n.m.trades } : null, n && n.mb);
   const decided = chk.length && chk.every((x) => x.pass !== null), ok = decided && chk.every((x) => x.pass);
   const verdict = decided ? `<div class="cverdict"><span class="badge ${ok ? "ok" : "ng"}">${ok ? lab("条件を満たした", "Passed") : lab("見送りの条件に当たった", "Rejected by its test")}</span><span>${ok ? lab("先に決めた条件をすべて満たしました。次は期間や銘柄を変えて確かめます。", "It met every test set in advance. Next, try other periods and symbols.") : lab("先に決めた条件を満たせませんでした。結果を見てから条件を緩めないのがルールです。", "It failed a test set in advance. The rule is not to loosen the test after seeing the result.")}</span></div>` : "";
   const needHtml = need === "breadth" ? `<p class="cnote">${lab("このカードはブレドスを使います。", "This card uses market breadth.")} <button type="button" class="b sm" data-br-fetch>${lab("最新のブレドスを取り込む", "Fetch the latest breadth")}</button></p>` : need ? `<p class="cnote">${esc(need)}</p>` : "";
@@ -1708,6 +1715,7 @@ function cardDetail(c) {
   return `<div class="cdet">
    <button type="button" class="b g back" data-card-back>← ${lab("戦略カードの一覧", "All strategy cards")}</button>
    <div class="cdh"><div class="ctags">${statusBadge(c.status)}<span class="badge">${esc(c.symbol)}</span>${(c.skills || []).map((x) => `<a class="badge" href="${skillUrl(x)}" target="_blank" rel="noopener" title="${lab("Claude Trading Skills のスキルの解説", "Claude Trading Skills guide for this skill")}">${esc(x)}</a>`).join("")}</div><h1>${esc(L(c.name))}</h1><p>${esc(L(c.question))}</p>${c.source ? `<p class="cnote">${lab("出典：", "Source: ")}${esc(L(c.source))}</p>` : ""}</div>
+   ${mycDetailTop(c)}
    <div class="cacts"><button type="button" class="b p" data-card-bt="${esc(c.id)}">${lab("バックテストで開く", "Open in Backtest")}</button><button type="button" class="b" data-card-build="${esc(c.id)}">${lab("戦略ビルダーで手直し", "Adjust in Strategy builder")}</button><button type="button" class="b g" data-card-json="${esc(c.id)}">${lab("カードを JSON で書き出す", "Export card as JSON")}</button></div>
    <div class="cgrid2">
     <section class="cbox"><h2>${lab("ルール", "Rule")}</h2><p>${esc(L(c.rule_text))}</p><p class="cnote">${lab(`終値で判定し、${(c.execution || {}).lag || 1} 営業日後の始値で売買。片道 ${(c.execution || {}).cost_bps ?? 5} bps。`, `Signal on the close, fill at the open ${(c.execution || {}).lag || 1} trading day(s) later, ${(c.execution || {}).cost_bps ?? 5} bps per side.`)}</p></section>
@@ -1715,6 +1723,8 @@ function cardDetail(c) {
    </div>
    <section class="cbox"><h2>${lab("結果", "Result")}</h2>${needHtml}${kpis || (need ? "" : `<p class="cnote">${lab("計算できませんでした。", "Could not compute.")}</p>`)}</section>
    <section class="cbox"><h2>${lab("気をつけること", "Pitfalls")}</h2><ul>${(L(c.pitfalls) || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>
+   ${c.unsupported && (L(c.unsupported) || []).length ? `<section class="cbox"><h2>${lab("このページで表せなかった部分", "Left out (not expressible here)")}</h2><ul>${L(c.unsupported).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>` : ""}
+   ${mycDetailEdit(c)}
    <details class="cbox"><summary>${lab("カードの中身（JSON）", "Card contents (JSON)")}</summary><pre class="cjson">${esc(JSON.stringify(c, null, 1))}</pre></details>
   </div>`;
 }
@@ -1725,9 +1735,10 @@ function cardToDraft(c) {
 $("#cards-root").addEventListener("click", (e) => {
   const t = e.target;
   const f = t.closest("[data-cf]"); if (f) { CARDS.filter = f.dataset.cf; renderCards(); return; }
+  if (mycClick(t)) return;
   const o = t.closest("[data-card]"); if (o) { CARDS.open = o.dataset.card; renderCards(); window.scrollTo({ top: 0 }); return; }
-  if (t.closest("[data-card-back]")) { CARDS.open = null; renderCards(); return; }
-  const get = (a) => CARDS.data.find((x) => x.id === t.closest(`[${a}]`).getAttribute(a));
+  if (t.closest("[data-card-back]")) { CARDS.open = null; if (MYC.draft && !state.mycards.some((x) => x.id === MYC.draft.id)) { /* keep the unsaved draft until replaced */ } renderCards(); return; }
+  const get = (a) => cardById(t.closest(`[${a}]`).getAttribute(a));
   if (t.closest("[data-card-bt]")) {
     const c = get("data-card-bt"), p = cardParams(c);
     if (!p) { toast(cardNeed(c)); return; }
@@ -2079,6 +2090,253 @@ document.addEventListener("langchange", () => { if (!$("#v-pg").hidden) renderPg
 // On narrow screens the open tab can sit past the right edge of the scrolling tab bar: bring it into view.
 { const nav = document.querySelector('nav[role="tablist"]'), t = nav && nav.querySelector('[aria-selected="true"]');
   if (nav && t && nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, t.offsetLeft - nav.offsetLeft - 16); }
+// ---------- my cards: strategy cards the user makes with Claude (same format as data/strategies.json) ----------
+// Claude writes the hypothesis, rule and rejection test; the page computes every number. Cards are saved in this
+// browser as experiments-table records with id "card:...", start as hypotheses, and are kept apart from the
+// official cards. Knowledge from Claude Trading Skills comes from data/cts-skills.json (condensed SKILL.md notes).
+const MYC = { skills: null, chat: [], cands: null, draft: null, busy: false, origin: "all", fav: false };
+const CARD_CHECKS = ["mdd_vs_bh", "cagr_gap", "trades", "cagr", "trades_per_year"];
+function mycSkills() {
+  if (MYC.skills) return Promise.resolve(MYC.skills);
+  return fetch("data/cts-skills.json").then((r) => r.json()).then((d) => (MYC.skills = d)).catch(() => (MYC.skills = { skills: [] }));
+}
+const isMine = (c) => c && c.origin === "user";
+function allCards() { return [...(CARDS.data || []), ...state.mycards]; }
+function cardById(id) { return allCards().find((x) => x.id === id) || (MYC.draft && MYC.draft.id === id ? MYC.draft : null); }
+function bi(v, n) { // {ja, en} with string fallback
+  const s = (x) => (typeof x === "string" ? x.slice(0, n || 400) : "");
+  if (typeof v === "string") return { ja: s(v), en: s(v) };
+  return v && typeof v === "object" ? { ja: s(v.ja || v.en), en: s(v.en || v.ja) } : { ja: "", en: "" };
+}
+function biList(v) {
+  const arr = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === "string").map((x) => x.slice(0, 300)).slice(0, 6) : []);
+  if (Array.isArray(v)) return { ja: arr(v), en: arr(v) };
+  return v && typeof v === "object" ? { ja: arr(v.ja || v.en), en: arr(v.en || v.ja) } : { ja: [], en: [] };
+}
+// Turn any card-shaped object (Claude's answer or an imported file) into a safe user card, or throw.
+function normCard(v, prev) {
+  if (!v || typeof v !== "object") throw new Error("no card");
+  const rule = v.rule, errs = RULES.check(rule);
+  if (errs.length) throw new Error(errs.slice(0, 3).join("; "));
+  const sym = String(v.symbol || (prev && prev.symbol) || "SPY").toUpperCase().replace(/[^A-Z0-9.:+\-\/^]/g, "").slice(0, 32) || "SPY";
+  const known = new Set(((MYC.skills || {}).skills || []).map((x) => x.id));
+  const rej = (Array.isArray(v.reject_if) ? v.reject_if : []).filter((k) => k && CARD_CHECKS.includes(k.check)).map((k) => {
+    const o = { check: k.check };
+    if (k.check === "cagr_gap") o.max_pt = Math.max(0, Math.min(50, +k.max_pt || 3));
+    if (k.check === "trades") o.min = Math.max(1, Math.min(1000, Math.round(+k.min || 10)));
+    if (k.check === "cagr") o.min_pct = Math.max(-50, Math.min(100, +k.min_pct || 0));
+    if (k.check === "trades_per_year") o.max = Math.max(0.1, Math.min(500, +k.max || 5));
+    return o;
+  }).slice(0, 5);
+  const ex = v.execution || {}, pr = v.period || {}, now = todayStr();
+  return {
+    id: prev && prev.id ? prev.id : "card:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    origin: "user", version: prev ? (prev.version || 1) + (prev.saved ? 1 : 0) : 1, parent_id: prev && prev.saved ? prev.id : (prev && prev.parent_id) || null,
+    created_at: (prev && prev.created_at) || now, updated_at: now, favorite: !!(prev && prev.favorite),
+    status: ["hypothesis", "backtested", "rejected"].includes(v.status) && prev ? v.status : "hypothesis",
+    category: String(v.category || "other").slice(0, 30),
+    name: bi(v.name, 60), question: bi(v.question), symbol: sym,
+    data: RULES.usesBreadth(rule) ? ["daily", "breadth"] : ["daily"],
+    rule_text: bi(v.rule_text, 600), rule,
+    execution: { lag: [1, 2, 3].includes(+ex.lag) ? +ex.lag : 1, cost_bps: Math.max(0, Math.min(500, +ex.cost_bps >= 0 ? +ex.cost_bps : 5)) },
+    period: pr.from && /^\d{4}-\d{2}-\d{2}$/.test(pr.from) ? { from: pr.from } : { years: Math.max(1, Math.min(40, Math.round(+pr.years || 20))) },
+    reject_if: rej.length ? rej : [{ check: "mdd_vs_bh" }, { check: "trades", min: 10 }],
+    pitfalls: biList(v.pitfalls), unsupported: biList(v.unsupported),
+    skills: (Array.isArray(v.skills) ? v.skills : []).map(String).filter((x) => known.size === 0 || known.has(x)).slice(0, 5),
+    source: bi(v.source || (prev && prev.source) || { ja: "Claude との相談から作成", en: "Made with Claude" }, 200),
+    notes: typeof v.notes === "string" ? v.notes.slice(0, 1000) : (prev && prev.notes) || "",
+  };
+}
+async function mycSave(c) {
+  const rec = { ...c, saved: Date.now() };
+  const i = state.mycards.findIndex((x) => x.id === c.id);
+  if (i >= 0) state.mycards[i] = rec; else state.mycards.unshift(rec);
+  CARDS.live.clear(); $("#n-cards").textContent = allCards().length;
+  if (saving()) { try { if (i >= 0) await DB.deleteExp(c.id); await DB.putExps([rec]); } catch (e) { toast((I18N.lang === "en" ? "Could not save: " : "保存できませんでした：") + e.message); return rec; } }
+  return rec;
+}
+async function mycDelete(id) {
+  state.mycards = state.mycards.filter((x) => x.id !== id); $("#n-cards").textContent = allCards().length;
+  if (saving()) { try { await DB.deleteExp(id); } catch (e) { console.warn(e); } }
+}
+// ---------- Claude prompts ----------
+function mycSkillText() {
+  return ((MYC.skills || {}).skills || []).map((s) => `- ${s.id}: ${s.role.en}. ${s.guide}`).join("\n");
+}
+const MYC_LIMITS = `This page (TraderMonty Lab) backtests ONE US symbol on daily bars, long or cash only, all-in: a decision on a day's close fills at a later open; one-way costs; optional dividends; cash earns nothing. Indicators: close/open/high/low/volume, SMA, EMA, RSI, highest/lowest, n-day return, and market breadth (percent of S&P 500 stocks above their 50-day or 200-day average). Conditions can be checked daily, or only on the last trading day of each week or month. Exits: an exit condition, stop loss, take profit, trailing stop, max holding days. It cannot express: several symbols at once or switching between symbols, ranking, fundamentals, VIX or other series, shorting, leverage changes, position sizing or volatility targeting, intraday data.`;
+function mycCandPrompt(lang) {
+  const L2 = lang === "en" ? "English" : "Japanese";
+  const talk = MYC.chat.map((m) => `${m.role === "user" ? "Trader" : "You"}: ${m.text}`).join("\n");
+  return `You help a trader design a testable strategy hypothesis for TraderMonty Lab, drawing on Claude Trading Skills (github.com/tradermonty/claude-trading-skills). Reply with ONE JSON object and nothing else.
+
+${MYC_LIMITS}
+
+Skills you may draw on (cite only these ids):
+${mycSkillText()}
+
+Conversation so far:
+${talk}
+
+Propose 2 to 4 candidate strategies that answer the trader's latest message (if the trader asks to combine or change earlier candidates, do that). Shape:
+{"reply": one or two sentences to the trader, "candidates": [{"key": "A".."D", "name": short name, "idea": one sentence on the mechanism (why it might work), "rule_text": the rule in plain words with concrete numbers, "symbol": the ticker to test, "testable": "yes" | "partly" | "no", "missing": [parts this page cannot express], "skills": [skill ids]}]}
+Write reply, name, idea, rule_text and missing in ${L2}. Never state or guess backtest results, returns or win rates: the page computes them. Prefer simple rules with few parameters and textbook values.`;
+}
+function mycCardPrompt(lang, base, ask, fixedRule) {
+  const talk = MYC.chat.map((m) => `${m.role === "user" ? "Trader" : "You"}: ${m.text}`).join("\n");
+  return `You write a strategy card for TraderMonty Lab, drawing on Claude Trading Skills (github.com/tradermonty/claude-trading-skills). Reply with ONE JSON object and nothing else.
+
+${MYC_LIMITS}
+
+Skills you may draw on (cite only these ids):
+${mycSkillText()}
+
+The card's "rule" must follow this specification exactly:
+<<<
+${RULES.SPEC.split("\n\nRules for you:")[0]}
+>>>
+
+Card JSON shape:
+{"card": {"name": {"ja": ..., "en": ...} (max 40 chars each), "question": {"ja","en"} (the hypothesis as one question), "category": "timing" | "trend" | "mean-reversion" | "breakout" | "breadth" | "other", "symbol": ticker, "rule_text": {"ja","en"} (the rule in plain words), "rule": Rule, "execution": {"lag": 1, "cost_bps": 5}, "period": {"years": 20}, "reject_if": [rejection tests decided before seeing results, 2-4 of: {"check":"mdd_vs_bh"} (max drawdown must be shallower than buy and hold), {"check":"cagr_gap","max_pt":N} (CAGR at most N points below buy and hold), {"check":"trades","min":N} (at least N closed trades), {"check":"cagr","min_pct":N}, {"check":"trades_per_year","max":N} (at most N closed trades a year on average)], "pitfalls": {"ja": [...], "en": [...]} (2-4 points following backtest-expert and edge-strategy-reviewer), "unsupported": {"ja": [...], "en": [...]} (parts of the idea this page cannot express; empty if none), "skills": [skill ids you drew on]}}
+Write both Japanese and English. Never include backtest results, returns, win rates or any performance numbers: the page computes them. Keep the trader's numbers; when they give none, use textbook values and say so in pitfalls.
+${talk ? `\nConversation so far:\n${talk}\n` : ""}${base ? `\nCurrent card (revise it as the trader asks, keep what they did not ask to change):\n${JSON.stringify({ name: base.name, question: base.question, symbol: base.symbol, rule_text: base.rule_text, rule: base.rule, execution: base.execution, period: base.period, reject_if: base.reject_if, pitfalls: base.pitfalls, unsupported: base.unsupported, skills: base.skills })}\n` : ""}${fixedRule ? `\nUse exactly this rule, unchanged, and write the rest of the card around it:\n${JSON.stringify(fixedRule)}\n` : ""}
+The trader asks: ${ask}`;
+}
+async function mycAsk(prompt) {
+  if (!state.sample && state.samplePromise) await state.samplePromise;
+  if (!state.sample) throw new Error(I18N.lang === "en" ? "Claude cannot be called in this view. Open the page in claude.ai in a browser." : "この表示では Claude を呼べません。claude.ai のブラウザ版で開くと使えます。");
+  try { return (await state.sample(prompt, { modelTier: "default" })).text; }
+  catch (e) {
+    if (e && e.code === "not_granted") throw new Error(I18N.lang === "en" ? "Using Claude was not allowed." : "Claude の利用が許可されませんでした。");
+    if (e && e.code === "rate_limited") throw new Error(I18N.lang === "en" ? "Claude is busy. Wait a moment and try again." : "Claude が混み合っています。少し待ってからもう一度押してください。");
+    throw e;
+  }
+}
+const jsonOf = (t) => { if (t && typeof t === "object") return t; const m = String(t || "").match(/\{[\s\S]*\}/); if (!m) throw new Error("no JSON"); return JSON.parse(m[0]); };
+async function mycCandidates(text) {
+  await mycSkills();
+  MYC.chat.push({ role: "user", text: text.slice(0, 2000) });
+  const v = jsonOf(await mycAsk(mycCandPrompt(I18N.lang)));
+  const cands = (Array.isArray(v.candidates) ? v.candidates : []).slice(0, 4).map((c, i) => ({
+    key: String(c.key || "ABCD"[i]).slice(0, 2), name: String(c.name || "").slice(0, 60), idea: String(c.idea || "").slice(0, 300), rule_text: String(c.rule_text || "").slice(0, 500),
+    symbol: String(c.symbol || "SPY").toUpperCase().slice(0, 12), testable: ["yes", "partly", "no"].includes(c.testable) ? c.testable : "partly",
+    missing: (Array.isArray(c.missing) ? c.missing : []).map(String).slice(0, 4), skills: (Array.isArray(c.skills) ? c.skills : []).map(String).slice(0, 4),
+  }));
+  if (!cands.length) throw new Error("no candidates");
+  MYC.chat.push({ role: "claude", text: (v.reply ? v.reply + " " : "") + cands.map((c) => `${c.key}: ${c.name} (${c.symbol}) ${c.rule_text}`).join(" / ") });
+  MYC.cands = { reply: String(v.reply || "").slice(0, 400), list: cands };
+}
+async function mycMakeCard(ask, base, fixedRule) {
+  await mycSkills();
+  let last = "";
+  for (let k = 0; k < 2; k++) {
+    const t = await mycAsk(mycCardPrompt(I18N.lang, base, ask + (last ? `\n(Your previous answer was rejected: ${last}. Fix it.)` : ""), fixedRule));
+    try {
+      const v = jsonOf(t), raw = v.card || v;
+      if (fixedRule) raw.rule = fixedRule;
+      const c = normCard(raw, base);
+      MYC.chat.push({ role: "user", text: ask.slice(0, 600) }, { role: "claude", text: `Card: ${c.name.en} (${c.symbol}) ${c.rule_text.en}` });
+      return c;
+    } catch (e) { last = String(e.message || e).slice(0, 200); }
+  }
+  throw new Error((I18N.lang === "en" ? "Claude's card did not pass the rule check: " : "Claude が作ったカードがルールの確認を通りませんでした：") + last);
+}
+// ---------- views ----------
+function mycComposer() {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j);
+  const cands = MYC.cands ? `<div class="mycc">${MYC.cands.reply ? `<p class="myreply">${esc(MYC.cands.reply)}</p>` : ""}${MYC.cands.list.map((c) => `<div class="cbox"><div class="ctags"><span class="badge pr">${esc(c.key)}</span><span class="badge">${esc(c.symbol)}</span><span class="badge ${c.testable === "yes" ? "ok" : c.testable === "no" ? "ng" : ""}">${{ yes: lab("このページで検証できる", "Testable here"), partly: lab("一部だけ検証できる", "Partly testable"), no: lab("このページでは検証できない", "Not testable here") }[c.testable]}</span></div><h2>${esc(c.name)}</h2><p>${esc(c.idea)}</p><p class="cnote">${esc(c.rule_text)}</p>${c.missing.length ? `<p class="cnote">${lab("表せない部分：", "Left out: ")}${esc(c.missing.join(lab("、", "; ")))}</p>` : ""}${c.skills.length ? `<div class="ctags">${c.skills.map((x) => `<a class="badge" href="${skillUrl(x)}" target="_blank" rel="noopener">${esc(x)}</a>`).join("")}</div>` : ""}<button type="button" class="b sm" data-myc-pick="${esc(c.key)}"${c.testable === "no" ? " disabled" : ""}>${lab("この案でカードを作る", "Make a card from this")}</button></div>`).join("")}</div>` : "";
+  const talk = MYC.chat.length ? `<details class="mychat"><summary>${lab(`これまでの相談（${MYC.chat.length} 件）`, `Conversation so far (${MYC.chat.length})`)}</summary><ul>${MYC.chat.map((m) => `<li><b>${m.role === "user" ? lab("あなた", "You") : "Claude"}</b> ${esc(m.text)}</li>`).join("")}</ul></details>` : "";
+  return `<div class="cdet">
+   <button type="button" class="b g back" data-card-back>← ${lab("戦略カードの一覧", "All strategy cards")}</button>
+   <div class="ch"><h1>${lab("Claude と戦略カードを作る", "Make a strategy card with Claude")}</h1><p>${lab("やりたいことを言葉で書くと、Claude が Claude Trading Skills の考え方を使って候補を出します。候補を選ぶか、追加で相談してからカードにします。成績の数字は Claude ではなく、このページが計算します。", "Describe what you want. Claude proposes candidates using ideas from Claude Trading Skills. Pick one, or keep talking, then turn it into a card. The numbers are computed by this page, never by Claude.")}</p></div>
+   ${talk}
+   <div class="cbox"><label class="lb" for="myc-text">${MYC.chat.length ? lab("追加の相談", "Your next message") : lab("やりたいこと", "What you want")}</label><textarea id="myc-text" class="in" rows="4" placeholder="${lab("例：QQQ を長く持ちたいが、2022 年のような大きな下げはできるだけ避けたい。売買は年 5 回以内にしたい。", "e.g. I want to hold QQQ long term but avoid big declines like 2022, with at most 5 trades a year.")}"></textarea>
+    <div class="cacts"><button type="button" class="b p" data-myc-ask>${MYC.chat.length ? lab("相談する", "Send") : lab("候補を出してもらう", "Get candidates")}</button>${MYC.chat.length ? `<button type="button" class="b" data-myc-direct>${lab("この内容で直接カードにする", "Make a card from this message")}</button><button type="button" class="b g" data-myc-reset>${lab("最初からやり直す", "Start over")}</button>` : ""}</div>
+    <p class="help" id="myc-log" aria-live="polite"></p></div>
+   ${cands}
+  </div>`;
+}
+function mycRunning(on, msg) {
+  MYC.busy = on; $$("[data-myc-ask],[data-myc-pick],[data-myc-direct],[data-myc-edit],[data-myc-save]").forEach((b) => (b.disabled = on));
+  const log = $("#myc-log"); if (log) log.innerHTML = on ? `<span class="spin" aria-hidden="true"></span>${esc(msg)}` : esc(msg || "");
+}
+async function mycDo(fn, msg) {
+  if (MYC.busy) return; mycRunning(true, msg);
+  try { await fn(); mycRunning(false, ""); renderCards(); window.scrollTo({ top: 0 }); }
+  catch (e) { console.error(e); mycRunning(false, (I18N.lang === "en" ? "Could not finish: " : "うまくいきませんでした：") + String(e.message || e).slice(0, 200)); }
+}
+function mycFromRule(o) {
+  MYC.chat = [{ role: "user", text: (o.text || o.summary || o.name || "").slice(0, 1000) }]; MYC.cands = null;
+  CARDS.open = "new"; showView($("#t-cards")); renderCards();
+  mycDo(async () => { MYC.draft = await mycMakeCard(I18N.lang === "en" ? "Write a strategy card for this saved rule." : "この保存したルールを戦略カードにしてください。", null, o.rule); CARDS.open = MYC.draft.id; }, I18N.lang === "en" ? "Claude is writing the card…" : "Claude がカードを書いています…");
+}
+async function mycImport(file) {
+  const en = I18N.lang === "en";
+  try {
+    await mycSkills();
+    const j = JSON.parse(await file.text()), list = Array.isArray(j) ? j : Array.isArray(j.cards) ? j.cards : [j];
+    let n = 0, bad = 0;
+    for (const raw of list.slice(0, 50)) {
+      try {
+        const c = normCard(raw, null);
+        if (raw && typeof raw.id === "string" && raw.origin === "user" && raw.id.startsWith("card:") && !cardById(raw.id)) c.id = raw.id;
+        if (raw && raw.name) c.source = bi(raw.source || { ja: "読み込んだカード", en: "Imported card" }, 200);
+        await mycSave(c); n++;
+      } catch { bad++; }
+    }
+    toast(en ? `Imported ${n} card(s) as hypotheses${bad ? `; skipped ${bad}` : ""}.` : `${n} 枚のカードを「仮説」として読み込みました${bad ? `（${bad} 枚は形が合わず読み込めませんでした）` : ""}。`);
+    CARDS.origin = "mine"; renderCards();
+  } catch (e) { toast((en ? "Could not read the file: " : "ファイルを読めませんでした：") + e.message); }
+}
+function mycDetailTop(c) {
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j), saved = state.mycards.some((x) => x.id === c.id);
+  if (!isMine(c)) return `<div class="mybar"><button type="button" class="b sm g" data-myc-fork="${esc(c.id)}">${lab("このカードをもとに自分のカードを作る", "Make my own card from this one")}</button></div>`;
+  if (!saved) return `<div class="sample-note">${lab("まだ保存していないカードです。内容を確かめてから「マイカードに保存」を押してください。成績はこのページが計算した数字です。", "This card is not saved yet. Check it, then press “Save to My cards”. The numbers are computed by this page.")} <button type="button" class="b sm p" data-myc-save>${lab("マイカードに保存", "Save to My cards")}</button></div>`;
+  return `<div class="mybar"><span class="badge my">${lab("マイカード", "My card")} v${c.version || 1}</span><label>${lab("状態", "Status")} <select class="in m" data-myc-status="${esc(c.id)}">${["hypothesis", "backtested", "rejected"].map((k) => `<option value="${k}"${c.status === k ? " selected" : ""}>${en ? CSTAT[k][2] : CSTAT[k][1]}</option>`).join("")}</select></label><button type="button" class="b sm" data-myc-fav="${esc(c.id)}" aria-pressed="${!!c.favorite}">${c.favorite ? "★" : "☆"} ${lab("お気に入り", "Favorite")}</button><button type="button" class="b sm g" data-myc-del="${esc(c.id)}">${lab("削除", "Delete")}</button></div>`;
+}
+function mycDetailEdit(c) {
+  if (!isMine(c)) return "";
+  const en = I18N.lang === "en", lab = (j, e) => (en ? e : j);
+  return `<section class="cbox myedit"><h2>${lab("Claude と直す", "Revise with Claude")}</h2><textarea id="myc-edit" class="in" placeholder="${lab("例：売る条件をもう少しゆるくして。見送りの条件に「年 5 回以下」を足して。", "e.g. Loosen the sell condition. Add “at most 5 trades a year” to the rejection test.")}"></textarea><div class="cacts"><button type="button" class="b" data-myc-edit="${esc(c.id)}">${lab("この内容で直してもらう", "Ask Claude to revise")}</button></div><p class="help" id="myc-log" aria-live="polite">${lab("直した版は、保存すると版の番号が 1 つ上がります。", "Saving a revised card raises its version number.")}</p></section>`;
+}
+function mycClick(t) {
+  const en = I18N.lang === "en", val = (a) => t.closest(`[${a}]`).getAttribute(a);
+  if (t.closest("[data-co]")) { CARDS.origin = val("data-co"); renderCards(); return true; }
+  if (t.closest("[data-cfav]")) { CARDS.fav = !CARDS.fav; renderCards(); return true; }
+  if (t.closest("[data-myc-new]")) { CARDS.open = "new"; mycSkills(); renderCards(); window.scrollTo({ top: 0 }); return true; }
+  if (t.closest("[data-myc-reset]")) { MYC.chat = []; MYC.cands = null; renderCards(); return true; }
+  if (t.closest("[data-myc-imp]")) { $("#myc-file").click(); return true; }
+  if (t.closest("[data-myc-exp]")) { offerFile(`my-strategy-cards-${todayStr()}.json`, JSON.stringify({ schema: "tml-strategy-card/1", cards: state.mycards.map(({ saved, ...c }) => c) }, null, 1), "application/json"); return true; }
+  if (t.closest("[data-myc-ask]")) {
+    const text = ($("#myc-text").value || "").trim(); if (text.length < 4) { $("#myc-log").textContent = en ? "Write a little more." : "もう少し詳しく書いてください。"; return true; }
+    mycDo(() => mycCandidates(text), en ? "Claude is thinking of candidates…" : "Claude が候補を考えています…"); return true;
+  }
+  if (t.closest("[data-myc-direct]")) {
+    const text = ($("#myc-text").value || "").trim() || (en ? "Make a card from the conversation." : "ここまでの相談の内容でカードにしてください。");
+    mycDo(async () => { MYC.draft = await mycMakeCard(text, null, null); CARDS.open = MYC.draft.id; }, en ? "Claude is writing the card…" : "Claude がカードを書いています…"); return true;
+  }
+  if (t.closest("[data-myc-pick]")) {
+    const k = val("data-myc-pick"), c = MYC.cands && MYC.cands.list.find((x) => x.key === k); if (!c) return true;
+    mycDo(async () => { MYC.draft = await mycMakeCard(`${en ? "Make a card from candidate" : "候補"} ${c.key}: ${c.name} (${c.symbol}). ${c.rule_text}`, null, null); CARDS.open = MYC.draft.id; }, en ? "Claude is writing the card…" : "Claude がカードを書いています…"); return true;
+  }
+  if (t.closest("[data-myc-save]")) { const d = MYC.draft; if (!d) return true; mycSave(d).then((rec) => { MYC.draft = null; CARDS.open = rec.id; renderCards(); toast(en ? "Saved to My cards." : "マイカードに保存しました。"); }); return true; }
+  if (t.closest("[data-myc-edit]")) {
+    const base = cardById(val("data-myc-edit")), ask = ($("#myc-edit").value || "").trim(); if (!base || ask.length < 3) return true;
+    mycDo(async () => { MYC.draft = await mycMakeCard(ask, base, null); MYC.draft.id = base.saved ? "card:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : base.id; CARDS.open = MYC.draft.id; CARDS.live.clear(); }, en ? "Claude is revising the card…" : "Claude がカードを直しています…"); return true;
+  }
+  if (t.closest("[data-myc-fork]")) {
+    const o = cardById(val("data-myc-fork")); if (!o) return true;
+    mycSkills().then(() => { const c = normCard({ ...JSON.parse(JSON.stringify(o)), source: { ja: `公式カード「${o.name.ja}」から作成`, en: `Based on the official card “${o.name.en}”` } }, null); c.parent_id = o.id; MYC.draft = c; CARDS.open = c.id; renderCards(); window.scrollTo({ top: 0 }); });
+    return true;
+  }
+  if (t.closest("[data-myc-fav]")) { const c = cardById(val("data-myc-fav")); if (c) { c.favorite = !c.favorite; mycSave(c).then(renderCards); } return true; }
+  if (t.closest("[data-myc-del]")) { const id = val("data-myc-del"); mycDelete(id).then(() => { CARDS.open = null; renderCards(); toast(en ? "Card deleted." : "カードを削除しました。"); }); return true; }
+  return false;
+}
+$("#cards-root").addEventListener("change", (e) => {
+  if (e.target.id === "myc-file" && e.target.files[0]) { mycImport(e.target.files[0]); e.target.value = ""; }
+  const st = e.target.closest("[data-myc-status]"); if (st) { const c = cardById(st.dataset.mycStatus); if (c) { c.status = st.value; mycSave(c).then(renderCards); } }
+});
+$("#rule-card").addEventListener("click", () => { const o = currentRule(); if (o) mycFromRule(o); });
 if (/[?&]debug\b/.test(location.search)) window.__lab = { state, run, vsBhNotes, benchLag, pfRun, divState, metrics, loadDividends, pfAsSymbol, cardRun, cardsLoad, CARDS, PF, pfBacktest };
 updateStratUI();
 kpiSkeleton();
