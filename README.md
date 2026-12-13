@@ -19,8 +19,8 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 
 The page has a ja/en toggle. Two artifacts are published from the same source:
 
-- Japanese: this repo as it is (`data-default-lang="ja"`): opens in Japanese, whatever the browser's language.
-- English: `tools/build-edition.sh en <folder>` writes a copy whose `<html>` has `data-default-lang="en"`. It opens in English and keeps the reader's choice under its own key (`cts-lang-en`), so a choice made in the other edition does not carry over. Each edition reads the reader's own choice first (`cts-lang-ja` / `cts-lang-en`), then its default language; the browser's language is not used.
+- Japanese: the default copy of this repo (opens in the saved choice, then the browser's language).
+- English: `tools/build-edition.sh en <folder>` writes a copy whose `<html>` has `data-default-lang="en"`. It opens in English and keeps the reader's choice under its own key (`cts-lang-en`), so a choice made in the other edition does not carry over.
 
 Published artifacts ignore URL parameters such as `?lang=en`, so the edition, not the URL, sets the first language.
 
