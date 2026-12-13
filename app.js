@@ -486,14 +486,19 @@ function signals(s, p) {
 }
 
 // ---------- engine ----------
-function backtest(s, p, sig) {
+// divs: [[exDate, perShare], ...] or null. A position held at the previous close earns the dividend on the ex-date;
+// it is reinvested at that day's close (no cost), or kept as cash if the position was sold at that day's open.
+function backtest(s, p, sig, divs) {
   const i0 = s.date.findIndex((d) => d >= p.from);
   let i1 = -1; for (let i = s.date.length - 1; i >= 0; i--) if (s.date[i] <= p.to) { i1 = i; break; }
   if (i0 < 0 || i1 < i0 + 1) return null;
   const cost = p.cost / 10000, lag = p.lag;
   let cash = p.cap, sh = 0, pos = 0, entry = null;
-  const eq = [], trades = [], pending = new Map(), log = [];
+  const eq = [], trades = [], pending = new Map(), log = [], dv = [];
+  let dp = 0; if (divs) while (dp < divs.length && divs[dp][0] <= s.date[i0]) dp++;
   for (let i = i0; i <= i1; i++) {
+    let got = 0;
+    if (divs) while (dp < divs.length && divs[dp][0] <= s.date[i]) { if (sh > 0) { const c = sh * divs[dp][1]; got += c; dv.push({ d: s.date[i], ps: divs[dp][1], cash: c }); } dp++; }
     const want = pending.get(i); let paid = 0;
     if (want != null && want !== pos) {
       const px = s.open[i];
@@ -510,8 +515,9 @@ function backtest(s, p, sig) {
       const cur = prevWant != null ? prevWant : pos;
       if (tgt !== cur) pending.set(i + lag, tgt);
     }
+    if (got) { if (pos === 1) sh += got / s.close[i]; else cash += got; }
     eq.push(cash + sh * s.close[i]);
-    log.push({ sig: v, pos, sh, cash, cost: paid });
+    log.push({ sig: v, pos, sh, cash, cost: paid, div: got });
   }
   if (pos === 1 && entry) { const v = sh * s.close[i1]; trades.push({ in: entry.d, out: s.date[i1] + "（未決済）", pin: entry.px, pout: s.close[i1], pnl: v - entry.val, ret: v / entry.val - 1, days: Math.round((Date.parse(s.date[i1]) - Date.parse(entry.d)) / 864e5), open: true }); }
   const dates = s.date.slice(i0, i1 + 1);
@@ -519,7 +525,7 @@ function backtest(s, p, sig) {
   // a fill was possible (from the lag-th day on). Buy and hold is therefore 100%, open positions included.
   const f0 = Math.min(lag, dates.length - 1);
   let held = 0; for (let k = f0; k < log.length; k++) if (log[k].pos === 1) held++;
-  return { dates, eq, trades, log, exposure: held / Math.max(1, log.length - f0) };
+  return { dates, eq, trades, log, divs: dv, divOn: !!divs, exposure: held / Math.max(1, log.length - f0) };
 }
 
 function metrics(dates, eq, cap, trades, fromCap) {
@@ -551,7 +557,7 @@ function readParams() {
     sym: getSym(), bench: $("#bench").value, strat: $("#strat").value,
     smaS: Math.round(v("#sma-s")), smaL: Math.round(v("#sma-l")), rsiN: Math.round(v("#rsi-n")), rsiB: v("#rsi-b"), rsiX: v("#rsi-x"),
     brB: v("#br-b"), brX: v("#br-x"), lag: parseInt($("#lag input:checked").value), per: $("#per input:checked")?.value || "custom",
-    from: $("#d-from").value, to: $("#d-to").value, cap: v("#cap"), cost: v("#cost"), bfill: $("#bfill") ? $("#bfill").value : "fixed",
+    from: $("#d-from").value, to: $("#d-to").value, cap: v("#cap"), cost: v("#cost"), div: $("#div-on") ? $("#div-on").checked : true, bfill: $("#bfill") ? $("#bfill").value : "fixed",
     ...customOf($("#strat").value),
   };
 }
@@ -576,10 +582,10 @@ function validate(p) {
 function run(p, quiet) {
   const err = validate(p); if (err) { if (!quiet) $("#run-msg").textContent = err; return null; }
   const s = state.series[p.sym];
-  const res = backtest(s, p, signals(s, p));
+  const res = backtest(s, p, signals(s, p), divsFor(p, p.sym));
   if (!res) { if (!quiet) $("#run-msg").textContent = "この期間にはデータがありません。"; return null; }
   const q = { ...p, strat: "bh", lag: benchLag(p) };
-  const bh = backtest(s, q, signals(s, q));
+  const bh = backtest(s, q, signals(s, q), divsFor(p, p.sym));
   return { p, res, m: metrics(res.dates, res.eq, p.cap, res.trades), bh, mb: metrics(bh.dates, bh.eq, p.cap, bh.trades), bn: benchmark(p, res.dates) };
 }
 
@@ -588,13 +594,15 @@ function run(p, quiet) {
 function benchmark(p, dates) {
   if (!p.bench || p.bench === p.sym || !state.series[p.bench]) return null;
   const s = state.series[p.bench], q = { ...p, strat: "bh", lag: benchLag(p) };
-  const b = backtest(s, q, signals(s, q)); if (!b) return null;
+  const b = backtest(s, q, signals(s, q), divsFor(p, p.bench)); if (!b) return null;
   const at = new Map(b.dates.map((d, i) => [d, b.eq[i]]));
   let last = p.cap; const eq = dates.map((d) => (at.has(d) ? (last = at.get(d)) : last));
   return { sym: p.bench, eq, m: metrics(dates, eq, p.cap, []), from: b.dates[0] };
 }
 // Buy and hold is bought on the next trading day by default, so a slower fill for the strategy does not move the
 // yardstick too. "matched" gives buy and hold the same delay as the strategy.
+// Dividends for a symbol when the run includes them and the history is loaded; otherwise null (price only).
+function divsFor(p, sym) { return p.div !== false && state.divs[sym] ? state.divs[sym].divs : null; }
 function benchLag(p) { return p.bfill === "matched" ? p.lag : 1; }
 const BENCH_KEY = "cts-bench";
 let wantBench = (() => { try { const v = localStorage.getItem(BENCH_KEY); return v == null ? "SPY" : v; } catch { return "SPY"; } })();
@@ -614,7 +622,7 @@ function showResult(r) {
   state.last = r; const { p, res, m, mb, bn } = r; $("#r-stale").hidden = true;
   $("#r-title").textContent = title(p);
   $("#r-sample").hidden = p.sym !== SAMPLE;
-  $("#r-sub").textContent = `${res.dates[0]} 〜 ${res.dates[res.dates.length - 1]} · ${p.lag === 1 ? "翌営業日" : p.lag + "営業日後"}の始値で約定 · 片道 ${p.cost} bps · 初期資金 ${fmtUsd(p.cap)}` + (p.lag > 1 ? ` · 買い持ちは${benchLag(p) === 1 ? "翌営業日" : "同じ日"}に買う` : "");
+  $("#r-sub").textContent = `${res.dates[0]} 〜 ${res.dates[res.dates.length - 1]} · ${p.lag === 1 ? "翌営業日" : p.lag + "営業日後"}の始値で約定 · 片道 ${p.cost} bps · 初期資金 ${fmtUsd(p.cap)}` + (res.divOn ? " · 配当込み" : " · 配当なし") + (p.lag > 1 ? ` · 買い持ちは${benchLag(p) === 1 ? "翌営業日" : "同じ日"}に買う` : "");
   const k = (lab, val, c, d) => `<div class="kpi"><div class="l">${lab}</div><div class="v ${c}">${val}</div><div class="d">${d}</div></div>`;
   const vs0 = (a, b, f) => `買い持ち ${f(b)} · 差 <span class="${cls(a - b)}">${sgnPt(a - b)}</span>`;
   const vs = (a, b, f, key) => vs0(a, b, f) + (bn ? `<br>${esc(bn.sym)} ${f(bn.m[key])} · 差 <span class="${cls(a - bn.m[key])}">${sgnPt(a - bn.m[key])}</span>` : "");
@@ -630,7 +638,7 @@ function showResult(r) {
   ].join("");
   $("#n-tr").textContent = res.trades.length;
   state.cursor = null;
-  drawEq(); drawDd(); renderYears(); renderMonths(); renderTrades(); renderChecks();
+  drawEq(); drawDd(); renderYears(); renderMonths(); renderTrades(); renderDivs(); renderChecks();
   if (!$("#rt-cmp").hidden) renderCompare();
   renderBuildKpis(); readReset();
   $("#save").disabled = false; $("#csv").disabled = !res.trades.length; $("#csv-day").disabled = false;
@@ -663,6 +671,8 @@ function renderChecks() {
   const isBr = p.strat === "b50" || p.strat === "b200" || p.strat === "b250";
   if (isBr && state.breadth && state.breadth.first > res.dates[0]) items.push(`ブレドスのデータは ${state.breadth.first} からです。それより前は現金のままなので、期間を合わせると比べやすくなります。`);
   if (isBr) items.push("ブレドスは現在の構成銘柄から計算しているため、生存者バイアスと先読みバイアスがあります。");
+  if (p.div !== false && divState(p.sym) === "missing") items.push(`${p.sym} の配当の履歴を取り込めていないため、配当なしで計算しています。株価ライブラリで FMP から取り込み直すと配当込みになります。`);
+  else if (res.divOn && res.divs.length) items.push(`配当・分配金を ${res.divs.length} 回受け取り、その日の終値で再投資しています（合計 ${fmtUsd(res.divs.reduce((a, x) => a + x.cash, 0))}、税金は含めていません）。`);
   if (shortPeriod(res.dates)) items.push("期間が 1 年未満なので、CAGR（年率）ではなく期間のリターンで比べています。");
   if (res.exposure < 0.5 && p.strat !== "bh") items.push(`株を持っていたのは期間の ${fmtPct(res.exposure, 0)} です。現金の金利は計算に入れていません。`);
   $("#checks").innerHTML = `<h2>結果を読むときの確認</h2><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
@@ -747,6 +757,20 @@ function renderYears() {
   const bar = (v, col) => `<div class="yb"><div class="ytrack" aria-hidden="true"><span style="background:${col};${v >= 0 ? "left:50%" : "right:50%"};width:${(Math.abs(v) / mx) * 50}%"></span></div><span class="${cls(v)}">${sgnPct(v)}</span></div>`;
   const first = res.dates[0].slice(0, 4), last = res.dates[res.dates.length - 1].slice(0, 4);
   $("#rt-yr").innerHTML = `<div class="tbox"><table class="yr"><thead><tr><th scope="col">年</th><th scope="col" style="text-align:left">戦略</th><th scope="col" style="text-align:left">買い持ち</th><th scope="col">差</th></tr></thead><tbody>${a.slice().reverse().map(([y, v]) => { const w = b.get(y) ?? 0; return `<tr><td class="m">${y}${y === first || y === last ? ' <span class="badge">一部</span>' : ""}</td><td class="tl" style="width:42%">${bar(v, v >= 0 ? "var(--up)" : "var(--dn)")}</td><td class="tl" style="width:42%">${bar(w, "var(--fnt)")}</td><td class="${cls(v - w)}">${sgnPt(v - w)}</td></tr>`; }).join("")}</tbody></table></div><p class="help" style="margin-top:8px">「一部」は、期間の途中で始まる・終わる年です。その年はその期間だけのリターンです。</p>`;
+}
+function renderDivs() {
+  const el = $("#rt-dv"); if (!el) return;
+  const { p, res, bh } = state.last, en = I18N.lang === "en", lab = (j, e) => (en ? e : j);
+  if (!res.divOn) { el.innerHTML = `<div class="empty"><b>${lab("配当を含めずに計算しました", "Run without dividends")}</b>${p.div !== false && divState(p.sym) === "missing" ? lab(`${esc(p.sym)} の配当の履歴がありません。株価ライブラリで FMP から取り込み直すと表示されます。`, `No dividend history for ${esc(p.sym)}. Fetch it again from FMP in the Price library.`) : p.div === false ? lab("条件の「配当・分配金を含める」をオンにすると表示されます。", "Turn on “Include dividends” in the settings.") : lab("この銘柄には配当がありません。", "This symbol has no dividends.")}</div>`; return; }
+  const by = {}, byB = {}; for (const x of res.divs) by[x.d.slice(0, 4)] = (by[x.d.slice(0, 4)] || 0) + x.cash; for (const x of bh.divs) byB[x.d.slice(0, 4)] = (byB[x.d.slice(0, 4)] || 0) + x.cash;
+  const ys = [...new Set([...Object.keys(by), ...Object.keys(byB)])].sort(), mx = Math.max(1, ...ys.map((y) => Math.max(by[y] || 0, byB[y] || 0)));
+  const ps = {}; for (const [d, v] of state.divs[p.sym].divs) if (d >= res.dates[0] && d <= res.dates[res.dates.length - 1]) ps[d.slice(0, 4)] = (ps[d.slice(0, 4)] || 0) + v;
+  const first = res.dates[0].slice(0, 4), last = res.dates[res.dates.length - 1].slice(0, 4), tot = res.divs.reduce((a, x) => a + x.cash, 0), totB = bh.divs.reduce((a, x) => a + x.cash, 0);
+  if (!ys.length) { el.innerHTML = `<div class="empty"><b>${lab("この期間に配当はありませんでした", "No dividends in this period")}</b></div>`; return; }
+  el.innerHTML = `<div class="cbar"><span class="key"><i style="background:var(--pr)"></i>${lab("戦略が受け取った額", "Received by the strategy")}</span><span class="key"><i style="background:var(--fnt)"></i>${lab("買い持ちが受け取った額", "Received by buy & hold")}</span></div>
+   <div class="pfbars">${ys.slice().reverse().map((y) => `<div class="pfbar dvbar"><span class="pfy">${y}${y === first || y === last ? `<small>${lab("一部", "part")}</small>` : ""}</span><div><div class="pftrack"><i style="width:${((by[y] || 0) / mx) * 100}%;background:var(--pr)"></i></div><div class="pftrack"><i style="width:${((byB[y] || 0) / mx) * 100}%;background:var(--fnt)"></i></div></div><span class="pfamt">${fmtUsd(by[y] || 0)}<br><small>${fmtUsd(byB[y] || 0)}</small></span></div>`).join("")}</div>
+   <div class="tbox" style="margin-top:12px"><table class="yr"><thead><tr><th scope="col">${lab("年", "Year")}</th><th scope="col">${lab("1 株あたり", "Per share")}</th><th scope="col">${lab("戦略", "Strategy")}</th><th scope="col">${lab("買い持ち", "Buy & hold")}</th></tr></thead><tbody>${ys.slice().reverse().map((y) => `<tr><td class="m">${y}</td><td>${ps[y] != null ? "$" + ps[y].toFixed(4) : "—"}</td><td>${fmtUsd(by[y] || 0)}</td><td>${fmtUsd(byB[y] || 0)}</td></tr>`).join("")}</tbody><tfoot><tr><td style="font-weight:600">${lab("合計", "Total")}</td><td></td><td style="font-weight:600">${fmtUsd(tot)}</td><td style="font-weight:600">${fmtUsd(totB)}</td></tr></tfoot></table></div>
+   <p class="help" style="margin-top:8px">${lab("権利落ち日の前日の終値で保有していれば、1 株あたりの額 × 株数を受け取り、その日の終値で再投資します。戦略が現金のときは受け取りません。再投資で株数が増えるので、買い持ちの配当は年々増えやすくなります。税金は含めていません。", "If shares are held at the close before the ex-date, the strategy receives the per-share amount times its shares and reinvests at that day's close. Nothing is received while in cash. Reinvesting adds shares, so buy & hold's dividends tend to grow. Taxes are not included.")}</p>`;
 }
 function renderMonths() {
   const { p, res } = state.last;
@@ -947,7 +971,7 @@ function applyParams(p) {
   }
   set("#strat", p.strat); set("#sma-s", p.smaS); set("#sma-l", p.smaL); set("#rsi-n", p.rsiN); set("#rsi-b", p.rsiB); set("#rsi-x", p.rsiX); set("#br-b", p.brB); set("#br-x", p.brX);
   $(`#lag input[value="${p.lag}"]`).checked = true; if ($("#bfill")) $("#bfill").value = p.bfill || "fixed"; $$("#per input").forEach((x) => (x.checked = x.value === p.per));
-  set("#d-from", p.from); set("#d-to", p.to); set("#cap", p.cap); set("#cost", p.cost); updateStratUI();
+  set("#d-from", p.from); set("#d-to", p.to); set("#cap", p.cap); set("#cost", p.cost); if ($("#div-on")) $("#div-on").checked = p.div !== false; updateStratUI();
 }
 
 // ---------- library ----------
@@ -1274,7 +1298,7 @@ const showView = tabs($$("nav [data-view]"), (b) => {
 });
 tabs($$("[data-rt]"), (b) => {
   $$(".rt").forEach((x) => (x.hidden = x.id !== "rt-" + b.dataset.rt));
-  const v = b.dataset.rt; if (v === "eq") drawEq(); if (v === "dd") drawDd(); if (v === "cmp") renderCompare();
+  const v = b.dataset.rt; if (v === "dv") renderDivs(); if (v === "eq") drawEq(); if (v === "dd") drawDd(); if (v === "cmp") renderCompare();
 });
 $("#strat").addEventListener("change", () => { updateStratUI(); if ($("#strat").value === "new") { showView($("#t-build")); $("#rule-text").focus({ preventScroll: true }); } });
 
@@ -1395,9 +1419,21 @@ $("#to-ake").addEventListener("click", () => moveToAke());
 $("#ake-diag").addEventListener("click", () => diagAke().catch((e) => toast(String((e && e.message) || e))));
 document.addEventListener("click", (e) => { if (e.target.closest("[data-goto-setup]")) { showView($("#t-doc")); requestAnimationFrame(() => $("#fmp-setup").scrollIntoView({ block: "start" })); } });
 $("#add-sym").addEventListener("click", () => { showView($("#t-lib")); $("#fmp-sym").focus(); });
-$("#cond").addEventListener("submit", (e) => {
+// Fetch dividend history the run needs (the symbol and the comparison) once, before running.
+const divTried = new Set();
+async function ensureDivs(p) {
+  if (p.div === false || !state.mcp) return;
+  for (const sym of [p.sym, p.bench].filter(Boolean)) {
+    if (divState(sym) !== "missing" || divTried.has(sym) || !state.series[sym]) continue;
+    divTried.add(sym); $("#run-msg").textContent = `${sym} の配当の履歴を取得中…`;
+    try { await loadDividends(sym); } catch (e) { console.warn("dividends", sym, e); }
+  }
+  $("#run-msg").textContent = "";
+}
+$("#cond").addEventListener("submit", async (e) => {
   e.preventDefault(); $("#run-msg").textContent = "";
   const btn = $("#run"); btn.setAttribute("aria-busy", "true"); btn.disabled = true;
+  try { await ensureDivs(readParams()); } catch { }
   requestAnimationFrame(() => setTimeout(() => {
     try {
       const r = run(readParams()); if (!r) { if (state.last) $("#r-stale").hidden = false; return; }
@@ -1417,9 +1453,9 @@ $("#csv-day").addEventListener("click", () => {
   let peak = p.cap;
   const rows = res.dates.map((d, k) => {
     const i = at.get(d), L = res.log[k], e = res.eq[k], prev = k ? res.eq[k - 1] : p.cap; peak = Math.max(peak, e);
-    return [d, s.open[i], s.close[i], L.sig == null ? "" : L.sig, L.pos, L.sh.toFixed(6), L.cash.toFixed(2), e.toFixed(2), (e / prev - 1).toFixed(6), (e / peak - 1).toFixed(6), L.cost.toFixed(2)].join(",");
+    return [d, s.open[i], s.close[i], L.sig == null ? "" : L.sig, L.pos, L.sh.toFixed(6), L.cash.toFixed(2), e.toFixed(2), (e / prev - 1).toFixed(6), (e / peak - 1).toFixed(6), L.cost.toFixed(2), (L.div || 0).toFixed(2)].join(",");
   });
-  offerFile(`daily-${p.sym}-${p.strat}-${res.dates[0]}.csv`, "date,open,close,signal,position,shares,cash,equity,daily_return,drawdown,cost\n" + rows.join("\n"), "text/csv");
+  offerFile(`daily-${p.sym}-${p.strat}-${res.dates[0]}.csv`, "date,open,close,signal,position,shares,cash,equity,daily_return,drawdown,cost,dividend\n" + rows.join("\n"), "text/csv");
 });
 $("#csv").addEventListener("click", () => {
   const { p, res } = state.last;

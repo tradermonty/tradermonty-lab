@@ -43,6 +43,22 @@ CASES = r"""
   r = run({ strat: "sma", cap: 1e7, cost: 100 });
   const ok = r.res.log.every((L2, k) => near(L2.cash + L2.sh * s.close[s.date.indexOf(r.res.dates[k])], r.res.eq[k], 1e-6));
   check("daily log matches equity", ok, null);
+  // 7. dividends in the single-symbol engine: $5 a share on 2026-12-04, reinvested at that close
+  L.state.divs.SAMPLE = { divs: [["2026-12-04", 5]] };
+  const c = (d) => s.close[s.date.indexOf(d)], o = (d) => s.open[s.date.indexOf(d)];
+  r = run({ strat: "bh", div: true });
+  const want = (100000 / o("2026-12-02")) * (1 + 5 / c("2026-12-04")) * c("2026-12-11");
+  check("bh with dividend reinvested", near(r.m.fin, want, 1e-6), [r.m.fin, want]);
+  check("bh dividend cash", near(r.res.divs[0].cash, (100000 / o("2026-12-02")) * 5, 1e-6), r.res.divs);
+  check("benchmark gets the dividend too", near(r.mb.fin, want, 1e-6), r.mb.fin);
+  r = run({ strat: "bh", div: false });
+  check("dividends off = price only", near(r.m.fin, 101653.33, 0.01), r.m.fin);
+  r = run({ strat: "sma", cap: 1e7, cost: 100, div: true });
+  check("held at the close before the ex-date, sold at the open: dividend kept as cash", r.res.divs.length === 1 && near(r.res.log[r.res.dates.indexOf("2026-12-04")].cash - r.res.log[r.res.dates.indexOf("2026-12-03")].sh * 5, r.res.trades[0].pout * r.res.log[r.res.dates.indexOf("2026-12-03")].sh * 0.99, 1e-3), r.res.divs);
+  L.state.divs.SAMPLE = { divs: [["2026-12-07", 5]] };
+  r = run({ strat: "sma", cap: 1e7, cost: 100, div: true });
+  check("strategy in cash on ex-date gets nothing", r.res.divs.length === 0 && near(r.m.fin, 9868055.65, 0.05), [r.res.divs.length, r.m.fin]);
+  delete L.state.divs.SAMPLE;
   // 6. portfolio of SAMPLE 100%, 2026-11-02 to 2026-12-11 (reviewer's check)
   const pfc = { legs: [{ sym: "SAMPLE", w: 100 }], rebal: "none", reinvest: true, bench: "", cap: 100000, cost: 0, from: "2026-11-02", to: "2026-12-11", timing: { src: "" } };
   const P = L.PF, keep = P.cfg;
