@@ -15,6 +15,15 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.6 (see `ake/LICENSE.txt`)
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
 
+## Language editions
+
+The page has a ja/en toggle. Two artifacts are published from the same source:
+
+- Japanese: the default copy of this repo (opens in the saved choice, then the browser's language).
+- English: `tools/build-edition.sh en <folder>` writes a copy whose `<html>` has `data-default-lang="en"`. It opens in English and keeps the reader's choice under its own key (`cts-lang-en`), so a choice made in the other edition does not carry over.
+
+Published artifacts ignore URL parameters such as `?lang=en`, so the edition, not the URL, sets the first language.
+
 ## Tests
 
 ```

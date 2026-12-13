@@ -287,11 +287,15 @@
     try { for (const r of list) { if (r.type === "childList") r.addedNodes.forEach(walk); else if (r.type === "characterData") doText(r.target); else if (r.type === "attributes") doEl(r.target); } }
     finally { busy = false; }
   });
+  // An edition (<html data-default-lang="en">) opens in its own language and remembers the reader's choice under its
+  // own key, so a choice made in the other edition never carries over. Without it: saved choice, then the browser.
+  const EDITION = /^(ja|en)$/.test(document.documentElement.dataset.defaultLang || "") ? document.documentElement.dataset.defaultLang : "";
+  const LANG_KEY = EDITION ? "cts-lang-" + EDITION : "cts-lang";
   function setLang(l, save) {
     lang = l === "en" ? "en" : "ja";
     document.documentElement.lang = lang;
     document.title = "TraderMonty Lab";
-    if (save) try { localStorage.setItem("cts-lang", lang); } catch { }
+    if (save) try { localStorage.setItem(LANG_KEY, lang); } catch { }
     for (const x of document.querySelectorAll('input[name="lang"]')) x.checked = x.value === lang;
     if (lang === "en") walk(document.documentElement); else revert();
     document.dispatchEvent(new CustomEvent("langchange", { detail: lang }));
@@ -302,8 +306,8 @@
     for (const x of document.querySelectorAll('input[name="lang"]')) x.addEventListener("change", () => x.checked && setLang(x.value, true));
     let l = null;
     try { l = new URLSearchParams(location.search).get("lang"); } catch { }
-    if (!l) try { l = localStorage.getItem("cts-lang"); } catch { }
-    if (!l) l = /^ja\b/i.test(navigator.language || "ja") ? "ja" : "en";
+    if (!l) try { l = localStorage.getItem(LANG_KEY); } catch { }
+    if (!l) l = EDITION || (/^ja\b/i.test(navigator.language || "ja") ? "ja" : "en");
     setLang(l, false);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
