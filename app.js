@@ -1119,12 +1119,14 @@ async function fmpDividends(sym) {
   const r = await state.mcp.callTool("FMP", "calendar", { endpoint: "dividends-company", symbol: sym, limit: 1000 });
   // A tool error, or an answer with no list in it, is a failed fetch, never "no dividends".
   if (!r || r.isError === true) { const t = r && (r.content || []).map((c) => c && c.text).filter(Boolean).join(" "); throw new Error(t ? String(t).slice(0, 160) : "dividend fetch failed"); }
-  const out = new Map(), seen = new Set(); let lists = 0;
+  const out = new Map(), seen = new Set(); let lists = 0, notFound = false;
   const visit = (v, d) => {
     if (v == null || d > 6) return;
     if (typeof v === "string") { const t = v.trim(); if (/^[\[{]/.test(t)) { try { visit(JSON.parse(t), d + 1); } catch { } } return; }
     if (Array.isArray(v)) { lists++; for (const x of v) visit(x, d + 1); return; }
     if (typeof v !== "object" || seen.has(v)) return; seen.add(v);
+    // The connector answers {"status":"not_found", ...} for a fund that has never paid (GLD): no dividends, not a failure.
+    if (v.status === "not_found" && (!v.endpoint || v.endpoint === "dividends-company")) { notFound = true; return; }
     if (/^\d{4}-\d{2}-\d{2}/.test(String(v.date)) && (v.adjDividend != null || v.dividend != null)) {
       if (v.symbol && String(v.symbol).toUpperCase() !== sym) return;
       const a = +(v.adjDividend ?? v.dividend); if (a > 0) out.set(String(v.date).slice(0, 10), Math.round(a * 1e6) / 1e6); return;
@@ -1132,7 +1134,7 @@ async function fmpDividends(sym) {
     for (const k of Object.keys(v)) visit(v[k], d + 1);
   };
   if (r && typeof r === "object" && ("payload" in r || "content" in r)) { visit(r.structuredContent, 0); visit(r.payload, 0); for (const c of r.content || []) if (c && c.type === "text") visit(c.text, 0); } else visit(r, 0);
-  if (!out.size && !lists) throw new Error("unexpected response (no dividend list)");
+  if (!out.size && !lists && !notFound) throw new Error("unexpected response (no dividend list)");
   return [...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
 }
 async function loadDividends(sym) {

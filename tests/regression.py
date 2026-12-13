@@ -128,6 +128,10 @@ R03 = r"""
   out.push({ name: "R03 empty list = no dividends", ok: empty === "saved []", got: empty });
   const one = await tryWith({ content: [{ type: "text", text: JSON.stringify([{ symbol: "ZZZ", date: "2025-03-01", adjDividend: 0.5 }]) }] });
   out.push({ name: "R03 normal answer parsed", ok: one === 'saved [["2025-03-01",0.5]]', got: one });
+  const nf = await tryWith({ content: [{ type: "text", text: JSON.stringify({ status: "not_found", endpoint: "dividends-company", provided: 'symbol="ZZZ"', message: "No data returned" }) }] });
+  out.push({ name: "R03 connector not_found = no dividends (GLD)", ok: nf === "saved []", got: nf });
+  const other = await tryWith({ content: [{ type: "text", text: JSON.stringify({ status: "error", message: "rate limit" }) }] });
+  out.push({ name: "R03 other status is still a failure", ok: other === "threw", got: other });
   L.state.mcp = keep; delete L.state.divs.ZZZ;
   return out;
 })()
