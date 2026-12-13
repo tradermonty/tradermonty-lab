@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<link rel="icon" href="monty.png">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TraderMonty Lab</title>
+<meta name="claude:search" content="米国ETFや個別株の売買ルールをブラウザの中で検証するバックテストの作業台です。移動平均クロス、RSI、買い持ち、マーケットブレドスの条件を選んで実行し、資産推移、ドローダウン、年別・月別の成績、取引履歴、条件の総当たり比較を見られます。株価は FMP コネクタから取り込み、株価と実験結果は Ake でブラウザ内に保存します。左に条件、右に指標の表とグラフが並ぶ、取引ツール風の落ち着いた画面です。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+JP:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#F7F8FA,#0E1014);--sf:light-dark(#FFFFFF,#15181D);--hv:light-dark(#F2F4F7,#1C2027);--sel:light-dark(#EAF0FD,#1C2A47);
+--ink:light-dark(#16181D,#E8EAEE);--mut:light-dark(#5B616E,#A0A6B1);--fnt:light-dark(#8A909C,#6E7480);
+--bd:light-dark(#E3E5E9,#2A2E36);--bds:light-dark(#CDD1D8,#3A3F49);
+--pr:light-dark(#2F5BD3,#6B8EF0);--prh:light-dark(#244AB5,#8AA6F3);--prs:light-dark(#E8EEFB,#1C2A47);
+--up:light-dark(#0F7B4F,#3DBE85);--dn:light-dark(#C2362B,#F06A5E);--ups:light-dark(#E6F4EC,#123326);--dns:light-dark(#FBEAE8,#3A1C1A);
+--warn:light-dark(#A15C00,#E0A23A);--warns:light-dark(#FDF1DE,#33270F);--on:light-dark(#FFFFFF,#0E1014);
+--sans:"IBM Plex Sans","IBM Plex Sans JP","Hiragino Sans","Yu Gothic UI",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,"SF Mono",Consolas,monospace;
+--shadow:0 4px 16px rgba(16,24,40,.08),0 1px 3px rgba(16,24,40,.06)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+:root[data-cm=bo]{--up:light-dark(#1D5FD6,#6B9BF5);--dn:light-dark(#B85A00,#F0A050);--ups:light-dark(#E8EFFC,#1A2A4A);--dns:light-dark(#FCEFE2,#3A2614)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased}
+::selection{background:var(--prs)}
+button,input,select{font:inherit;color:inherit}
+button,select{cursor:pointer}
+a{color:var(--pr);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--pr);outline-offset:2px}
+.n{font-variant-numeric:tabular-nums}.m{font-family:var(--mono)}
+.up{color:var(--up)}.dn{color:var(--dn)}.mu{color:var(--mut)}
+kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--bds);border-radius:4px;padding:0 4px;background:var(--hv);color:var(--mut)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:-999px}.skip:focus{left:12px;top:8px;z-index:30;background:var(--sf);padding:6px 10px;border-radius:6px;border:1px solid var(--bds)}
+/* top bar */
+.bar{position:sticky;top:0;z-index:10;min-height:48px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:6px 16px;background:var(--sf);border-bottom:1px solid var(--bd)}
+.brand{font-weight:600;font-size:15px;letter-spacing:-.01em;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.brand .logo{width:32px;height:32px;border-radius:50%;flex:none}
+.lnk{background:none;border:0;padding:0;font:inherit;color:var(--pr);cursor:pointer;text-decoration:underline;text-underline-offset:2px}.lnk:hover{color:var(--prh)}
+.bn{display:flex;flex-direction:column;line-height:1.15}.bn small{font-size:11px;font-weight:500;color:var(--mut);letter-spacing:0}
+.seg.lang{flex-wrap:nowrap}.seg.lang span{height:24px;font-size:12px}
+.bar nav{display:flex;gap:2px;overflow-x:auto;flex:1 1 auto;scrollbar-width:none}
+.bar nav button{flex:none;height:32px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--mut);font-weight:500;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.bar nav button:hover{background:var(--hv);color:var(--ink)}
+.bar nav button[aria-selected=true]{background:var(--sel);color:var(--ink)}
+.cnt{font-size:12px;font-weight:500;min-width:20px;height:20px;padding:0 6px;border-radius:4px;background:var(--hv);color:var(--mut);display:inline-flex;align-items:center;justify-content:center}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:13px}
+.st{display:flex;align-items:center;gap:6px;color:var(--mut);white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:9999px;background:var(--fnt);flex:none}
+.dot.ok{background:var(--up)}.dot.ng{background:var(--warn)}.dot.busy{background:var(--pr)}
+.sel{height:28px;padding:0 6px;border:1px solid var(--bds);border-radius:6px;background:var(--sf);font-size:13px}
+/* layout */
+main{padding:16px;max-width:1600px;margin:0 auto}
+.work{display:grid;gap:12px;align-items:start}
+@media(min-width:1000px){.work{grid-template-columns:300px minmax(0,1fr)}.cond{position:sticky;top:64px;max-height:calc(100vh - 80px);overflow:auto}}
+.panel{background:var(--sf);border:1px solid var(--bd);border-radius:8px}
+.ph{min-height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 16px;border-bottom:1px solid var(--bd);font-size:12px;font-weight:500;color:var(--mut)}
+.pb{padding:16px}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.01em}
+/* form */
+.cond form{padding:12px 16px 16px;display:flex;flex-direction:column;gap:14px}
+.fld{display:flex;flex-direction:column;gap:4px;border:0;margin:0;padding:0}
+.fld>label,.fld>legend,.lb{font-size:12px;font-weight:500;color:var(--mut);padding:0}
+.help{margin:0;font-size:12px;color:var(--mut);line-height:1.45}
+.steps{margin:10px 0;padding-left:1.4em;display:grid;gap:8px;font-size:13px;line-height:1.6}.steps ul{margin:4px 0 0;padding-left:1.2em;display:grid;gap:4px}.steps code{font-size:12px;word-break:break-all}
+.br-need{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0;padding:8px 10px;border-left:3px solid var(--warn);background:var(--warns);font-size:13px}.br-need[hidden]{display:none}
+.nb-tools{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0 4px}.nb-tools .nb-here{grid-column:1/-1;display:flex;gap:6px;align-items:center;font-size:13px}.ideas button small{font-size:11px;color:var(--mut);font-weight:400}.nb-card{margin:8px 0;border:1px solid var(--bd);border-radius:6px;padding:12px;background:var(--sf);display:grid;gap:8px;font-size:13px;line-height:1.6}.nb-card h4{margin:0;font-size:14px}.nb-card .meta{font-size:12px;color:var(--mut)}.nb-card dl{margin:0;display:grid;gap:6px}.nb-card dt{font-size:12px;font-weight:600;color:var(--mut)}.nb-card dd{margin:0}.nb-card .acts{padding:0;display:flex;gap:8px;flex-wrap:wrap}.nb-card ul{margin:0;padding-left:1.2em}.rule-src{margin:0;font-size:12px;color:var(--mut);display:flex;gap:8px;align-items:center}.rule-src[hidden]{display:none}.rule-src button{border:0;background:none;color:var(--pr);cursor:pointer;font:inherit;padding:0}
+.build{display:grid;gap:12px;align-items:start}.bcol{display:grid;gap:12px;align-content:start}.rulebox{display:grid;gap:8px}.pc-mini{display:grid;gap:8px;justify-items:start}#nb-list{max-height:560px;overflow:auto}
+.lnk{border:0;background:none;padding:0;color:var(--pr);font:inherit;cursor:pointer;text-decoration:underline}@media(min-width:1000px){.nb-jump{display:none}}
+.bhead{display:grid;gap:10px;margin-bottom:12px}.bpick{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.bpick label{font-size:13px;font-weight:500}.bpick select{max-width:320px;flex:1 1 200px}.bsteps{list-style:none;margin:0;padding:0;display:flex;gap:6px;flex-wrap:wrap;counter-reset:s}.bsteps li{counter-increment:s;font-size:12px;color:var(--mut);padding:4px 10px 4px 6px;border:1px solid var(--bd);border-radius:999px;display:flex;align-items:center;gap:6px;background:var(--sf)}.bsteps li::before{content:counter(s);display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--hv);font-weight:600;font-size:11px}.bsteps li small{font-size:11px;opacity:.8}.bsteps li.on{color:var(--ink);border-color:var(--pr)}.bsteps li.on::before{background:var(--pr);color:var(--on)}.bsteps li.done::before{content:'✓';background:var(--hv);color:var(--pr)}.sn{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--pr);color:var(--on);font-size:12px;margin-right:8px}.sn.inv{background:var(--on);color:var(--pr)}.opt{font-weight:400;margin-left:6px;font-size:11px;color:var(--mut)}#nb-det>summary{cursor:pointer;list-style:none}#nb-det>summary::-webkit-details-marker{display:none}#nb-det>summary::after{content:'▾';margin-left:8px;color:var(--mut)}#nb-det:not([open])>summary::after{content:'▸'}.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#rule-ideas{display:contents}#rule-ideas button{font:inherit;font-size:12px;border:1px solid var(--bd);background:var(--sf);color:var(--ink);border-radius:999px;padding:3px 10px;cursor:pointer}#rule-ideas button:hover{background:var(--hv)}#rule-ideas button[aria-pressed=true]{border-color:var(--pr);color:var(--pr)}.bkpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}.bkpis>div{border:1px solid var(--bd);border-radius:6px;padding:8px 10px}.bkpis .l{font-size:11px;color:var(--mut)}.bkpis .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}.bkpis .d{font-size:11px;color:var(--mut)}.bkpis .cap{grid-column:1/-1;border:0;padding:0;font-size:12px;color:var(--mut)}.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}#rule-panel.ready{border-color:var(--pr)}@media(max-width:999px){.bsteps{display:none}}@media(min-width:1000px){.build{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}#nb-det>summary{pointer-events:none}#nb-det>summary::after{content:none}}
+.working{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid var(--pr);border-radius:8px;background:var(--hv)}.working[hidden]{display:none}.spin{flex:0 0 auto;width:22px;height:22px;border-radius:50%;border:3px solid var(--bd);border-top-color:var(--pr);animation:spin .8s linear infinite}.rw-body{display:grid;gap:4px;flex:1}.rw-body b{font-size:14px}.rw-sub{font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}.rw-bar{height:4px;border-radius:2px;background:var(--bd);overflow:hidden;margin-top:4px}.rw-bar i{display:block;height:100%;width:35%;background:var(--pr);border-radius:2px;animation:slide 1.4s ease-in-out infinite}@keyframes spin{to{transform:rotate(360deg)}}@keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}#rule-go .spin{width:16px;height:16px;border-width:2px;border-color:rgba(255,255,255,.4);border-top-color:#fff}#rule-go[aria-busy=true]{opacity:1;cursor:progress}@media(prefers-reduced-motion:reduce){.spin,.rw-bar i{animation:none}.rw-bar i{width:100%;opacity:.5}}
+.pwrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:4px 0 10px;font-size:13px}.pw{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--bds);border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px;white-space:nowrap}.pw b{color:#CC543A;font-weight:600}.pw:hover{background:var(--hv)}
+.rulebox textarea{width:100%;min-height:84px;resize:vertical;font:inherit;line-height:1.5;padding:8px}
+.rulebox .acts{display:flex;gap:8px;flex-wrap:wrap;padding:0}
+.ideas{display:grid;margin:6px 0 8px;border:1px solid var(--bd);border-radius:6px;background:var(--sf);overflow:hidden}.ideas button{display:grid;gap:2px;width:100%;font:inherit;text-align:left;border:0;border-top:1px solid var(--bd);border-left:3px solid transparent;background:none;color:var(--ink);padding:8px 10px;cursor:pointer}.ideas button:first-child{border-top:0}.ideas button:hover{background:var(--hv)}.ideas button[aria-pressed=true]{border-left-color:var(--pr);background:var(--hv)}.ideas b{font-size:13px;font-weight:600}.ideas span{font-size:12px;color:var(--mut);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rule{display:grid;gap:10px;border:1px solid var(--bd);border-radius:6px;padding:10px;background:var(--sf);font-size:13px;line-height:1.7}
+.rule .rh2{font-size:12px;font-weight:600;color:var(--mut)}.rule ul{margin:2px 0 0;padding-left:1.2em}.rule .rgrp{color:var(--mut);font-size:12px}
+.rule input.rnum{display:inline-block;width:4.4em;height:26px;padding:0 4px;margin:0 3px;font-size:13px;vertical-align:baseline;border-radius:4px}
+.rule select.rsel{display:inline-block;width:auto;height:28px;padding:0 6px;margin:0 3px;font-size:13px;border-radius:4px}@media(hover:none){.rule input.rnum,.rule select.rsel{font-size:16px;height:30px}}
+details.ideabox{border-top:1px solid var(--bd);padding-top:8px}details.ideabox summary{cursor:pointer;font-size:13px;font-weight:500;color:var(--pr);padding:2px 0}#rule-log:empty{display:none}
+.rule-sum{margin:0;font-size:13px}.rule-notes{margin:0;padding-left:1.2em;font-size:12px;color:var(--mut)}.rule-notes.warn li{color:var(--warn)}
+.starter{margin-top:10px;padding:12px;border:1px solid var(--bd);border-radius:6px;background:var(--hv);display:grid;gap:8px;justify-items:start}.starter p{margin:0;font-size:13px;line-height:1.5}
+.sample-note{margin:0 0 8px;padding:6px 10px;border-left:3px solid var(--warn);background:var(--warns);font-size:13px;color:var(--ink)}
+.fmp-res{margin:4px 0 0;padding-left:1.2em}.fmp-res li{margin:2px 0}
+.err{margin:0;font-size:12px;color:var(--dn)}.err:empty{display:none}
+input[type=number],input[type=date],input[type=search],input[type=text],input:not([type]),select.in{height:32px;padding:0 10px;border:1px solid var(--bds);border-radius:6px;background:var(--sf);color:var(--ink);font-size:14px;width:100%;font-variant-numeric:tabular-nums}
+input:hover,select.in:hover{border-color:var(--fnt)}
+input:focus-visible,select.in:focus-visible{outline:2px solid var(--pr);outline-offset:0;border-color:var(--pr)}
+input[aria-invalid=true]{border-color:var(--dn)}
+.row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.row2>*{min-width:0}
+input[type=date]{-webkit-appearance:none;appearance:none;min-width:0;max-width:100%;display:block;text-align:left;line-height:30px}
+input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
+input[type=date]::-webkit-calendar-picker-indicator{margin-left:2px}
+.seg{display:flex;flex-wrap:wrap;gap:2px;padding:3px;background:var(--hv);border-radius:6px}
+.seg label{position:relative;flex:1 1 auto}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg span{display:flex;align-items:center;justify-content:center;height:28px;padding:0 8px;border-radius:4px;color:var(--mut);font-size:13px;font-weight:500;white-space:nowrap}
+.seg label:hover span{color:var(--ink)}
+.seg input:checked+span{background:var(--sf);color:var(--ink);box-shadow:0 1px 2px rgba(16,24,40,.1)}
+.seg input:focus-visible+span{outline:2px solid var(--pr);outline-offset:0}
+.seg.sym span{font-family:var(--mono)}
+.b{height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--bds);background:var(--sf);color:var(--ink);font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;white-space:nowrap}
+.b:hover{background:var(--hv)}
+.b.p{background:var(--pr);border-color:var(--pr);color:var(--on)}.b.p:hover{background:var(--prh);border-color:var(--prh)}
+.b.g{border-color:transparent;background:none;color:var(--mut);height:28px;padding:0 8px}.b.g:hover{background:var(--hv);color:var(--ink)}
+.b.sm{height:28px;padding:0 10px;font-size:13px}
+.b:disabled{opacity:.45;cursor:not-allowed}
+.b.wide{width:100%;height:36px}
+.b .spin{width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+/* results */
+.rh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;padding:14px 16px 10px}
+.rh h1{font-size:20px;line-height:1.3}
+.rh .meta{font-size:13px;color:var(--mut)}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--bd)}
+@media(min-width:640px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(min-width:1280px){.kpis{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.kpi{padding:10px 16px 12px;border-right:1px solid var(--bd);border-bottom:1px solid var(--bd)}
+.kpi .l{font-size:12px;font-weight:500;color:var(--mut)}
+.kpi .v{font-size:22px;font-weight:600;line-height:1.25;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.kpi .d{font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sk{display:inline-block;height:1em;width:5em;border-radius:4px;background:var(--hv);vertical-align:middle}
+.tabs{display:flex;gap:2px;overflow-x:auto;padding:0 12px;border-bottom:1px solid var(--bd);scrollbar-width:none}
+.tabs button{flex:none;height:40px;padding:0 10px;border:0;border-bottom:2px solid transparent;background:none;color:var(--mut);font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.tabs button:hover{color:var(--ink)}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--pr)}
+.rt{padding:12px 16px 16px}
+.chart{position:relative;height:340px}
+.chart svg{display:block;width:100%;height:100%;touch-action:pan-y}
+.cbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin-bottom:8px;font-size:12px;color:var(--mut)}
+.cbar .key{display:inline-flex;align-items:center;gap:6px}
+.cbar .key i{width:14px;height:2px;border-radius:1px;display:inline-block}
+.cbar .key i.dash{height:0;border-top:2px dashed var(--ink);border-radius:0}
+.cbar .seg{margin-left:auto}
+.readout{font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:2px 14px;min-height:18px;margin-bottom:4px;font-variant-numeric:tabular-nums}
+.readout b{font-weight:500;color:var(--ink)}
+/* tables */
+.scroll{overflow-x:auto}
+table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{height:32px;padding:0 12px;border-bottom:1px solid var(--bd);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+thead th{position:sticky;top:0;z-index:1;height:32px;font-size:12px;font-weight:500;color:var(--mut);background:var(--bg)}
+tbody tr:hover td{background:var(--hv)}
+td.tl,th.tl{text-align:left}
+.tbox{max-height:440px;overflow:auto;border:1px solid var(--bd);border-radius:8px}
+.tbox table td:last-child,.tbox table th:last-child{padding-right:16px}
+/* yearly */
+.yr td{height:28px}
+.yb{display:grid;grid-template-columns:minmax(80px,1fr) 64px;gap:8px;align-items:center}
+.ytrack{position:relative;height:12px}
+.ytrack::before{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:var(--bds)}
+.ytrack span{position:absolute;top:0;bottom:0;border-radius:2px}
+/* monthly */
+.mon td{text-align:right;padding:0 8px;min-width:52px}
+.mon td.c{color:var(--ink)}
+/* compare */
+.cmp td{height:auto;padding:8px 12px;vertical-align:top}
+.cmp td .v{font-size:15px;font-weight:600}
+.cmp td .s{font-size:12px;color:var(--mut)}
+.cmp td.best{background:var(--sel);box-shadow:inset 0 0 0 1px var(--pr)}
+.badge{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;font-size:12px;font-weight:500;background:var(--hv);color:var(--mut);white-space:nowrap}
+.badge.ok{background:var(--ups);color:var(--up)}.badge.wn{background:var(--warns);color:var(--warn)}.badge.ng{background:var(--dns);color:var(--dn)}.badge.pr{background:var(--prs);color:var(--pr)}
+.cards-wrap{display:grid;gap:16px}.ch{display:grid;gap:6px}.ch h1{font-size:22px;margin:0}.ch p{margin:0;color:var(--mut);font-size:14px;line-height:1.7;max-width:70ch}.cflt{display:flex;flex-wrap:wrap;gap:6px}.cflt button{font:inherit;font-size:13px;min-height:36px;padding:4px 12px;border:1px solid var(--bd);border-radius:999px;background:var(--sf);color:var(--ink);cursor:pointer}.cflt button[aria-pressed=true]{border-color:var(--pr);background:var(--prs);color:var(--pr)}.cflt .n{color:var(--mut);margin-left:4px}.cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}.ccard{font:inherit;text-align:left;color:var(--ink);background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:16px;display:grid;gap:8px;align-content:start;cursor:pointer}.ccard:hover{border-color:var(--pr)}.ccard h2{font-size:16px;margin:0}.ccard p{margin:0;font-size:13px;line-height:1.65;color:var(--mut)}.ctags{display:flex;flex-wrap:wrap;gap:6px}.cnum{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;border-top:1px solid var(--bd);padding-top:8px}.cnum div{display:grid;gap:1px}.cnum small{font-size:11px;color:var(--mut)}.cnum b{font-size:15px;font-variant-numeric:tabular-nums}.cnone{font-size:12px;color:var(--mut);border-top:1px solid var(--bd);padding-top:8px}.cdet{display:grid;gap:16px}.cdet .back{justify-self:start}.cdh{display:grid;gap:8px}.cdh h1{font-size:24px;margin:0}.cdh p{margin:0;font-size:15px;line-height:1.7;color:var(--mut)}.cacts{display:flex;flex-wrap:wrap;gap:8px}.cgrid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}.cbox{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:16px;display:grid;gap:10px;align-content:start}.cbox h2{font-size:14px;margin:0}.cbox p{margin:0;font-size:14px;line-height:1.7}.cbox ul{margin:0;padding-left:1.2em;font-size:14px;line-height:1.7}.cchk{list-style:none;padding:0!important;display:grid;gap:8px}.cchk li{display:flex;gap:8px;align-items:flex-start}.cchk li .badge{flex:0 0 auto;margin-top:3px}.cchk small{display:block;color:var(--mut);font-size:12px}.cverdict{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px;font-weight:600}.ckpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.ckpi>div{border:1px solid var(--bd);border-radius:6px;padding:8px 10px}.ckpi .l{font-size:11px;color:var(--mut)}.ckpi .v{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}.ckpi .d{font-size:11px;color:var(--mut)}.cnote{font-size:12px!important;color:var(--mut)}.cjson{font-family:var(--mono,monospace);font-size:12px;background:var(--bg);border-radius:6px;padding:10px;max-height:260px;overflow:auto;white-space:pre;margin:0}
+.pfform{display:grid;gap:16px}.pfleg{display:grid;grid-template-columns:minmax(0,1fr) 72px auto auto;gap:6px;align-items:center;margin-bottom:6px}.pfleg .in{text-transform:uppercase}.pfpct{font-size:13px;color:var(--mut)}.pfrow{display:flex;justify-content:space-between;align-items:center;gap:8px}.pftot{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}.pfneed{margin-top:8px;padding:10px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);display:grid;gap:6px}.pfneed p{margin:0;font-size:13px}.pfneed .b{justify-self:start}.pfsec{margin:12px 16px 16px}.pfsec h2{font-size:14px;margin:0 0 8px}.pfbars{display:grid;gap:4px}.pfbar{display:grid;grid-template-columns:64px minmax(0,1fr) 84px;gap:8px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}.pfy small{margin-left:4px;color:var(--mut)}.pftrack{height:14px;display:flex;background:var(--hv);border-radius:3px;overflow:hidden}.pftrack i{display:block;height:100%}.pfamt{text-align:right}#pf-res .chart{height:300px}.pfuse{display:grid;gap:6px;justify-items:start}.pfuse .help{margin:0}
+.pggrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}.pggrid .cbox{gap:12px}.pggrid input[type=range]{width:100%;accent-color:var(--pr);height:32px}.pgout{display:grid;gap:10px}.pgbars{display:grid;gap:4px}.pgbar{display:grid;grid-template-columns:48px minmax(0,1fr) 56px;gap:8px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}.pgbar>div{height:12px;background:var(--hv);border-radius:3px}.pgbar i{display:block;height:100%;background:var(--prs);border-radius:3px}.pgbar.on i{background:var(--pr)}.pgbar span:last-child{text-align:right}@media(max-width:400px){.pggrid{grid-template-columns:1fr}}
+.read{margin:12px 16px 16px;padding:14px;border:1px solid var(--pr);border-radius:8px;display:grid;gap:12px}.read[hidden]{display:none}.read-top{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;justify-content:space-between}.read-top h2{font-size:15px;margin:0}.read-top .help{margin:0}.read-top .help a{color:var(--pr)}.read-top abbr{text-decoration:underline dotted;cursor:help}a.badge{text-decoration:none}a.badge:hover{background:var(--prs);color:var(--pr)}.read-btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.rbtn{font:inherit;text-align:left;display:grid;gap:2px;min-height:48px;padding:8px 12px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);color:var(--ink);cursor:pointer}.rbtn b{font-size:14px}.rbtn small{font-size:11px;color:var(--mut)}.rbtn:hover{background:var(--hv)}.rbtn[aria-pressed=true]{border-color:var(--pr);background:var(--prs)}.rbtn:disabled{opacity:.6;cursor:progress}.read-foot{margin:0}.rcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}.rcards>div{background:var(--bg);border-radius:8px;padding:12px;display:grid;gap:4px;align-content:start}.rcards b{font-size:13px}.rcards p{margin:0;font-size:14px;line-height:1.7}.rcards .lead{grid-column:1/-1;background:var(--prs)}.rcards .lead p{font-size:15px;font-weight:600}.rverdict{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.rverdict p{margin:0;font-size:14px;font-weight:600}.rlist{list-style:none;margin:0;padding:0;display:grid;gap:6px}.rlist li{display:flex;gap:8px;font-size:14px;line-height:1.6}.rlist li .badge{flex:0 0 auto;align-self:flex-start;margin-top:2px}.rnext{margin:0;font-size:14px;line-height:1.7;padding:10px 12px;background:var(--bg);border-radius:8px}.stress{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}.stress th,.stress td{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:right;white-space:nowrap}.stress th:first-child,.stress td:first-child{text-align:left;white-space:normal}.stress thead th{font-weight:500;color:var(--mut)}.stress tr.base td{background:var(--prs)}.rideas{display:grid;gap:8px}.ridea{border:1px solid var(--bd);border-radius:8px;padding:12px;display:grid;gap:6px}.ridea h3{margin:0;font-size:14px}.ridea p{margin:0;font-size:13px;line-height:1.7}.ridea .rule{font-size:14px;background:var(--bg);border-radius:6px;padding:8px 10px}.ridea .b{justify-self:start}.rerr{margin:0;font-size:13px;color:var(--dn)}@media(max-width:600px){.read{margin:12px 0 16px;padding:12px}.read-btns{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.rbtn{padding:8px;align-content:center}.rbtn b{font-size:13px;line-height:1.35}.rbtn small{display:none}}
+.notes{margin:12px 16px 16px;padding:10px 12px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);font-size:13px}
+.notes h2{font-size:13px;margin-bottom:4px}
+.notes ul{margin:0;padding-left:1.2em;color:var(--ink)}
+.notes li+li{margin-top:2px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px 16px}
+.empty{padding:32px 16px;text-align:center;color:var(--mut);font-size:13px}
+.empty b{display:block;color:var(--ink);font-weight:500;margin-bottom:4px;font-size:14px}
+/* library */
+.lib{display:grid;gap:12px}
+.adder{display:grid;gap:8px 12px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:720px){.adder{grid-template-columns:minmax(0,200px) minmax(0,180px) auto;align-items:end}}
+.filt{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.filt input{max-width:240px}
+.inline{border-top:1px solid var(--bd);padding:16px;display:grid;gap:10px;max-width:720px}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:13px;margin:0}
+.kv dt{color:var(--mut)}.kv dd{margin:0}
+/* docs */
+.docs{display:grid;gap:12px;max-width:1100px}
+@media(min-width:1000px){.docs{grid-template-columns:1fr 1fr}}
+.docs h2{font-size:16px;margin-bottom:6px}
+.docs ul{margin:0;padding-left:1.2em;max-width:70ch}
+.docs li+li{margin-top:4px}
+/* toast */
+.toasts{position:fixed;right:16px;bottom:16px;z-index:40;display:grid;gap:8px;max-width:min(420px,calc(100vw - 32px))}
+.toast{background:var(--sf);border:1px solid var(--bds);border-radius:8px;padding:10px 12px;box-shadow:var(--shadow);font-size:13px;animation:tin .14s cubic-bezier(.2,0,0,1)}
+@keyframes tin{from{opacity:0;transform:translateY(4px)}}
+@media(max-width:999px){
+  input[type=number],input[type=date],input[type=search],input[type=text],input:not([type]),select.in{font-size:16px;height:36px}
+  .seg span{height:32px}
+  .b{height:36px}.b.sm{height:32px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.ph{flex-wrap:wrap}
+details.diag{margin-top:12px;font-size:13px}details.diag summary{cursor:pointer;color:var(--mut);font-weight:500;padding:4px 0}details.diag summary:hover{color:var(--ink)}
+@media(hover:none){#run kbd{display:none}}
+@media(max-width:899px){
+ table.symtab thead{display:none}
+ table.symtab,table.symtab tbody,table.symtab tr,table.symtab td{display:block;width:100%}
+ table.symtab tr{padding:10px 16px;border-bottom:1px solid var(--bd)}
+ table.symtab td{border:0;padding:2px 0;text-align:left!important;white-space:normal}
+ table.symtab td[data-l]::before{content:attr(data-l);display:inline-block;min-width:6.5em;color:var(--mut);font-size:12px}
+ table.symtab td:first-child{font-size:15px;padding-bottom:4px}
+ table.symtab td:last-child{padding-top:6px}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">メインの内容へ移動</a>
+<header class="bar">
+  <div class="brand"><img class="logo" src="monty.png" alt="" width="32" height="32"><span class="bn">TraderMonty Lab</span></div>
+  <nav role="tablist" aria-label="ワークスペース">
+    <button role="tab" id="t-pg" aria-selected="false" aria-controls="v-pg" data-view="pg" tabindex="-1">Playground</button>
+    <button role="tab" id="t-cards" aria-selected="false" aria-controls="v-cards" data-view="cards" tabindex="-1">戦略カード<span class="cnt n" id="n-cards">0</span></button>
+    <button role="tab" id="t-build" aria-selected="false" aria-controls="v-build" data-view="build" tabindex="-1">戦略ビルダー</button>
+    <button role="tab" id="t-bt" aria-selected="true" aria-controls="v-bt" data-view="bt">バックテスト</button>
+    <button role="tab" id="t-pf" aria-selected="false" aria-controls="v-pf" data-view="pf" tabindex="-1">ポートフォリオ</button>
+    <button role="tab" id="t-ex" aria-selected="false" aria-controls="v-ex" data-view="ex" tabindex="-1">保存した実験<span class="cnt n" id="n-ex">0</span></button>
+    <button role="tab" id="t-lib" aria-selected="false" aria-controls="v-lib" data-view="lib" tabindex="-1">株価ライブラリ<span class="cnt n" id="n-lib">0</span></button>
+    <button role="tab" id="t-doc" aria-selected="false" aria-controls="v-doc" data-view="doc" tabindex="-1">データと検証</button>
+  </nav>
+  <div class="tools">
+    <span class="st" role="status"><span class="dot busy" id="st-dot" aria-hidden="true"></span><span id="st-text">保存先を確認中</span></span>
+    <div class="seg lang" role="group" aria-label="言語" data-noi18n><label><input type="radio" name="lang" value="ja" checked><span lang="ja">日本語</span></label><label><input type="radio" name="lang" value="en"><span lang="en">English</span></label></div>
+  </div>
+</header>
+
+<main id="main">
+<section id="v-bt" role="tabpanel" aria-labelledby="t-bt">
+ <div class="work">
+  <aside class="panel cond" aria-label="実験の条件">
+   <div class="ph"><span>実験の条件</span><button class="b g" type="button" id="reset">初期値に戻す</button></div>
+   <form id="cond" novalidate>
+    <div class="fld"><span class="lb" id="sym-lg">銘柄</span><div id="sym"></div><p class="help"><button type="button" class="lnk" id="add-sym">ほかの銘柄を FMP から追加</button></p>
+     <div class="starter" id="starter" hidden><p>いまは合成のサンプルデータで動いています。実際の値動きで試すには、あなたの FMP コネクタで株価を取り込みます。</p><button type="button" class="b" id="starter-go">SPY・QQQ・IWM を取り込む</button><p class="help" id="starter-log" aria-live="polite">上場来すべての日足を取ります。3 銘柄で 1 分ほどかかります。</p><p class="help"><button type="button" class="lnk" data-goto-setup>FMP の準備のしかた</button></p></div></div>
+    <div class="fld"><label for="bench">比べる銘柄</label><select id="bench" class="in m"></select><p class="help">結果のグラフに、この銘柄を買い持ちした場合の線を重ねます。</p></div>
+    <div class="fld"><label for="strat">戦略</label>
+     <select id="strat" class="in">
+      <option value="sma">移動平均クロス</option><option value="rsi">RSI 逆張り</option><option value="bh">買い持ち</option>
+     </select>
+     <p class="help" id="strat-desc"></p>
+    </div>
+    <div class="fld pc-mini" id="p-custom" hidden><p class="help" id="pc-sum" data-noi18n></p><div class="br-need" id="pc-br" hidden><span>このルールはブレドスを使います。</span><button class="b sm" type="button" data-br-fetch>ブレドスを取り込む</button></div><button type="button" class="b" data-goto-build>戦略ビルダーで開く</button></div>
+    <div class="fld" id="p-sma"><div class="row2">
+     <div class="fld"><label for="sma-s">短期 SMA（日）</label><input id="sma-s" type="number" min="2" max="400" value="50" inputmode="numeric"></div>
+     <div class="fld"><label for="sma-l">長期 SMA（日）</label><input id="sma-l" type="number" min="3" max="400" value="200" inputmode="numeric"></div></div></div>
+    <div class="fld" id="p-rsi" hidden><div class="row2">
+     <div class="fld"><label for="rsi-n">RSI の期間（日）</label><input id="rsi-n" type="number" min="2" max="100" value="14" inputmode="numeric"></div><span></span>
+     <div class="fld"><label for="rsi-b">買う（この値以下）</label><input id="rsi-b" type="number" min="1" max="99" value="30" inputmode="numeric"></div>
+     <div class="fld"><label for="rsi-x">売る（この値以上）</label><input id="rsi-x" type="number" min="1" max="99" value="70" inputmode="numeric"></div></div></div>
+    <div class="fld" id="p-br" hidden><div class="row2">
+     <div class="fld"><label for="br-b">買う（% 以上）</label><input id="br-b" type="number" min="1" max="99" value="55" inputmode="numeric"></div>
+     <div class="fld"><label for="br-x">売る（% 以下）</label><input id="br-x" type="number" min="1" max="99" value="45" inputmode="numeric"></div></div>
+     <p class="help" id="br-note">55％／45％は最適化していない見本の値です。</p></div>
+    <fieldset class="fld"><legend>約定</legend><div class="seg" id="lag">
+     <label><input type="radio" name="lag" value="1" checked><span>翌営業日</span></label>
+     <label><input type="radio" name="lag" value="2"><span>2日後</span></label>
+     <label><input type="radio" name="lag" value="3"><span>3日後</span></label></div>
+     <p class="help">終値でシグナルを判定し、指定した日の始値で約定します。</p>
+     <label class="lb" for="bfill" style="margin-top:10px;display:block">比べる買い持ちの買い付け</label><select id="bfill" class="in m"><option value="fixed" selected>翌営業日に固定</option><option value="matched">戦略と同じ遅れ</option></select></fieldset>
+    <fieldset class="fld"><legend>期間</legend><div class="seg" id="per">
+     <label><input type="radio" name="per" value="20y" checked><span>20年</span></label>
+     <label><input type="radio" name="per" value="10y"><span>10年</span></label>
+     <label><input type="radio" name="per" value="5y"><span>5年</span></label>
+     <label><input type="radio" name="per" value="2022"><span>2022</span></label>
+     <label><input type="radio" name="per" value="2020"><span>2020</span></label>
+     <label><input type="radio" name="per" value="all"><span>全期間</span></label></div>
+     <div class="row2" style="margin-top:4px"><div class="fld"><label for="d-from">開始日</label><input id="d-from" type="date"></div><div class="fld"><label for="d-to">終了日</label><input id="d-to" type="date"></div></div></fieldset>
+    <div class="row2">
+     <div class="fld"><label for="cap">初期資金（USD）</label><input id="cap" type="number" min="100" step="100" value="100000" inputmode="numeric"></div>
+     <div class="fld"><label for="cost">片道コスト（bps）</label><input id="cost" type="number" min="0" max="500" step="0.5" value="5" inputmode="decimal"></div></div>
+    <p class="help" style="margin-top:-8px">手数料とスリッページの合計。5 bps は 0.05％です。</p>
+    <p class="err" id="run-msg" role="alert"></p>
+    <button class="b p wide" id="run" type="submit">バックテストを実行 <kbd style="background:transparent;border-color:currentColor;color:inherit;opacity:.7">⌘↵</kbd></button>
+   </form>
+  </aside>
+
+  <section class="panel" id="res" aria-label="結果">
+   <div class="rh"><h1 id="r-title">結果</h1><span class="meta n" id="r-sub">条件を選んで実行すると、ここに結果が出ます。</span></div>
+   <p class="sample-note" id="r-stale" hidden>下は前回の計算結果です。いまの条件は反映されていません。</p>
+   <p class="sample-note" id="r-sample" hidden>合成のサンプルデータでの結果です。実際の相場の値動きではありません。</p>
+   <div class="kpis" id="kpis"></div>
+   <div class="tabs" role="tablist" aria-label="結果の表示">
+    <button role="tab" aria-selected="true" data-rt="eq">資産推移</button>
+    <button role="tab" aria-selected="false" data-rt="dd" tabindex="-1">ドローダウン</button>
+    <button role="tab" aria-selected="false" data-rt="yr" tabindex="-1">年別</button>
+    <button role="tab" aria-selected="false" data-rt="mo" tabindex="-1">月別</button>
+    <button role="tab" aria-selected="false" data-rt="tr" tabindex="-1">取引履歴<span class="cnt n" id="n-tr">0</span></button>
+    <button role="tab" aria-selected="false" data-rt="cmp" tabindex="-1">SMA の比較</button>
+   </div>
+   <div id="rt-eq" class="rt">
+    <div class="cbar"><span class="key"><i style="background:var(--pr)"></i>戦略</span><span class="key"><i style="background:var(--fnt)"></i>同じ銘柄の買い持ち</span><span class="key key-bn" hidden><i class="dash"></i><span class="bn-name"></span></span>
+     <div class="seg" role="group" aria-label="目盛"><label><input type="radio" name="scale" value="lin" checked><span>線形</span></label><label><input type="radio" name="scale" value="log" id="logy"><span>対数</span></label></div></div>
+    <div class="readout" id="ro-eq" aria-live="polite"></div>
+    <div class="chart"><svg id="svg-eq" tabindex="0" role="img" aria-label="資産推移のグラフ。左右の矢印キーで日付を動かせます。"></svg></div></div>
+   <div id="rt-dd" class="rt" hidden>
+    <div class="cbar"><span class="key"><i style="background:var(--pr)"></i>戦略</span><span class="key"><i style="background:var(--fnt)"></i>買い持ち</span><span class="key key-bn" hidden><i class="dash"></i><span class="bn-name"></span></span></div>
+    <div class="readout" id="ro-dd" aria-live="polite"></div>
+    <div class="chart"><svg id="svg-dd" tabindex="0" role="img" aria-label="ドローダウンのグラフ。左右の矢印キーで日付を動かせます。"></svg></div></div>
+   <div id="rt-yr" class="rt" hidden></div>
+   <div id="rt-mo" class="rt" hidden></div>
+   <div id="rt-tr" class="rt" hidden></div>
+   <div id="rt-cmp" class="rt" hidden></div>
+   <div class="notes" id="checks" hidden></div>
+   <section class="read" id="read" hidden aria-labelledby="read-h">
+    <div class="read-top"><h2 id="read-h">この結果を Claude と読む</h2><span class="help" id="read-cts" data-noi18n></span></div>
+    <div class="read-btns" role="group" aria-label="読み方">
+     <button type="button" class="rbtn" data-read="explain" aria-pressed="false"><b>やさしく解説</b><small data-noi18n>ELI5</small></button>
+     <button type="button" class="rbtn" data-read="validate" aria-pressed="false"><b>信頼できるか確かめる</b><small data-noi18n>backtest-expert</small></button>
+     <button type="button" class="rbtn" data-read="improve" aria-pressed="false"><b>改善案を出す</b><small data-noi18n>edge-strategy-designer</small></button>
+    </div>
+    <div class="working" id="read-working" hidden><span class="spin" aria-hidden="true"></span><div class="rw-body"><b id="read-stage">Claude が読んでいます…</b><span class="rw-sub" id="read-sub"></span><div class="rw-bar" aria-hidden="true"><i></i></div></div></div>
+    <div id="read-out" aria-live="polite" data-noi18n></div>
+    <p class="help read-foot">数字はこのページが計算し、Claude はその数字だけを読んで書きます。投資の助言ではありません。</p>
+   </section>
+   <div class="acts"><button class="b" id="save" type="button" disabled>実験を保存</button><button class="b" id="csv" type="button" disabled>取引を CSV で書き出す</button><button class="b" id="csv-day" type="button" disabled>日々の資産を CSV で書き出す</button></div>
+  </section>
+ </div>
+</section>
+
+<section id="v-build" role="tabpanel" aria-labelledby="t-build" hidden>
+ <div class="bhead">
+  <div class="bpick"><label for="b-rule">編集するルール</label><select class="in" id="b-rule"></select></div>
+  <ol class="bsteps" aria-label="進め方"><li id="bs1">アイデアを選ぶ<small>任意</small></li><li id="bs2">ルールを文で書く</li><li id="bs3">Claude が組み立てる</li><li id="bs4">結果を見て保存</li></ol>
+ </div>
+ <div class="build">
+  <div class="panel bnb" id="nb-box">
+   <details id="nb-det" open><summary class="ph"><span><b class="sn">1</b>アイデア帳から選ぶ<small class="opt"><span>任意</span> · <span id="nb-total" data-noi18n></span></small></span></summary>
+   <div class="pb rulebox">
+      <p class="help">考え方と使い方は、<a id="nb-guide" href="https://tradermonty.github.io/claude-trading-skills/ja/skills/trade-hypothesis-ideator/" target="_blank" rel="noopener">trade-hypothesis-ideator の解説ページ</a>にあります。</p>
+      <div class="nb-tools"><select class="in" id="nb-ch" aria-label="章" data-noi18n></select><input class="in" id="nb-q" type="search" placeholder="キーワードで探す" aria-label="キーワードで探す">
+      <label class="nb-here"><input type="checkbox" id="nb-here" checked> この画面で試しやすいものだけ</label></div>
+      <p class="help" id="nb-count" aria-live="polite"></p>
+      <div class="ideas" id="nb-list" data-noi18n></div>
+      <div class="nb-card" id="nb-card" hidden data-noi18n></div>
+      <p class="help">出典は Claude Trading Skills の <a href="https://github.com/tradermonty/claude-trading-skills/tree/main/skills/trade-hypothesis-ideator" target="_blank" rel="noopener">trade-hypothesis-ideator</a> にある「トレード戦略のアイデア帳」です（MIT License、<a href="data/claude-trading-skills-LICENSE.txt" target="_blank">ライセンス文</a>）。どのレシピも未検証の仮説です。</p>
+   </div></details>
+  </div>
+  <div class="bcol">
+   <div class="panel" id="write-panel"><div class="ph"><span><b class="sn">2</b>ルールを文で書く</span></div><div class="pb rulebox">
+     <p class="rule-src" id="rule-src" hidden data-noi18n></p>
+     <label for="rule-text" class="vh">売買のルール</label>
+     <textarea id="rule-text" class="in" rows="5" placeholder="いつ買って、いつ売るかを書きます。例：RSI(2) が 10 以下で買い、終値が 5 日移動平均を上回ったら売る。"></textarea>
+     <div class="chips"><span class="help">書き方の例：</span><span id="rule-ideas" data-noi18n></span></div>
+     <button type="button" class="b p wide" id="rule-go"><b class="sn inv">3</b>Claude にルールを組み立ててもらう</button>
+     <p class="help" id="rule-log" aria-live="polite"></p>
+   </div></div>
+   <div class="panel" id="rule-panel"><div class="ph"><span><b class="sn">4</b>結果を見て保存</span><span id="rule-name" data-noi18n></span></div><div class="pb rulebox">
+     <p class="help" id="rule-empty">ここに、組み立てたルールとバックテストの結果が出ます。</p>
+     <div class="working" id="rule-working" hidden role="status" aria-live="polite" data-noi18n><span class="spin" aria-hidden="true"></span><div class="rw-body"><b id="rw-stage"></b><span class="rw-sub" id="rw-sub"></span><div class="rw-bar" aria-hidden="true"><i></i></div></div></div>
+     <div id="rule-view"></div>
+     <div class="bkpis" id="b-kpis" hidden></div>
+     <div class="br-need" id="br-need" hidden><span>このルールはブレドスを使います。</span><button class="b sm" type="button" data-br-fetch>ブレドスを取り込む</button></div>
+     <div class="acts" id="rule-acts" hidden><button type="button" class="b p" id="rule-save">このルールを保存</button><button type="button" class="b" id="rule-try">バックテスト画面で詳しく見る</button><button type="button" class="b g" id="rule-del">削除</button></div>
+   </div></div>
+  </div>
+ </div>
+</section>
+
+<section id="v-cards" role="tabpanel" aria-labelledby="t-cards" hidden>
+ <div class="cards-wrap" id="cards-root" data-noi18n></div>
+</section>
+
+<section id="v-pf" role="tabpanel" aria-labelledby="t-pf" hidden>
+ <div id="pf-root" data-noi18n></div>
+</section>
+
+<section id="v-pg" role="tabpanel" aria-labelledby="t-pg" hidden>
+ <div class="cards-wrap" id="pg-root" data-noi18n></div>
+</section>
+
+<section id="v-ex" role="tabpanel" aria-labelledby="t-ex" hidden>
+ <div class="panel">
+  <div class="ph"><span>保存した実験 <span class="n" id="ex-count"></span></span><span>このブラウザに保存。ほかの端末とは同期しません</span></div>
+  <div id="ex-list"></div>
+ </div>
+</section>
+
+<section id="v-lib" role="tabpanel" aria-labelledby="t-lib" hidden>
+ <div class="lib">
+  <div class="panel">
+   <div class="ph"><span>FMP から銘柄を取り込む</span><span id="fmp-state">FMP コネクタ</span></div>
+   <form class="pb adder" id="fmp-form" novalidate>
+    <div class="fld"><label for="fmp-sym">銘柄コード（複数可）</label><input id="fmp-sym" maxlength="200" placeholder="AAPL, MSFT" autocomplete="off" autocapitalize="characters" spellcheck="false" class="m" aria-describedby="fmp-log"></div>
+    <div class="fld"><label for="fmp-span">期間</label><select id="fmp-span" class="in"><option value="all">上場来すべて</option><option value="20">直近20年</option><option value="10">直近10年</option><option value="5">直近5年</option></select></div>
+    <button class="b p" id="fmp-go" type="submit">FMP から取り込む</button>
+    <p class="help" style="grid-column:1/-1;margin:0"><button type="button" class="lnk" id="fmp-starter">SPY・QQQ・IWM を入れる</button> · <button type="button" class="lnk" data-goto-setup>FMP の準備のしかた</button></p>
+    <p class="help" id="fmp-log" aria-live="polite" style="grid-column:1/-1">複数の銘柄はカンマか空白で区切って入れます（20 銘柄まで）。分割調整済みの日足（配当なし）を、あなたの FMP コネクタで取ります。初回だけ許可の確認が出ます。</p>
+   </form>
+  </div>
+  <div class="panel">
+   <div class="ph"><span>保存している銘柄 <span class="n" id="lib-count"></span></span>
+    <span style="display:flex;gap:6px;flex-wrap:wrap"><button class="b sm" type="button" id="imp-btn" aria-expanded="false" aria-controls="imp-box">CSV を取り込む</button><button class="b sm" type="button" id="bk-btn">バックアップ</button><button class="b sm" type="button" id="rs-btn">復元</button><input type="file" id="rs-file" accept=".json,application/json" hidden></span></div>
+   <form class="inline" id="imp-box" hidden novalidate>
+    <h2 style="font-size:14px">株価の CSV を取り込む</h2>
+    <p class="help">見出しは <span class="m">date,open,high,low,close,volume</span>。日付は YYYY-MM-DD、volume は省けます。20 MB まで、ブラウザの中だけで処理します。</p>
+    <div class="row2"><div class="fld"><label for="imp-name">銘柄コード</label><input id="imp-name" maxlength="12" placeholder="TLT" autocomplete="off" class="m"></div>
+    <div class="fld"><label for="imp-basis">価格の基準</label><select id="imp-basis" class="in"><option value="price">価格のみ（配当なし）</option><option value="adj">配当調整済み</option><option value="unk">不明</option></select></div></div>
+    <div class="fld"><label for="imp-file">ファイル</label><input id="imp-file" type="file" accept=".csv,text/csv"></div>
+    <p class="err" id="imp-log" role="alert"></p>
+    <div style="display:flex;gap:8px"><button class="b p" id="imp-go" type="submit">取り込む</button><button class="b" type="button" id="imp-cancel">閉じる</button></div>
+   </form>
+   <div class="pb" style="padding-bottom:8px"><div class="filt"><input id="lib-q" type="search" placeholder="銘柄を絞り込む" aria-label="銘柄を絞り込む"><span class="help" id="lib-note"></span></div></div>
+   <div class="scroll" id="lib-table"></div>
+  </div>
+  <div class="panel">
+   <div class="ph"><span>Market Breadth</span><span id="br-badge"></span></div>
+   <div class="pb" style="display:grid;gap:10px">
+    <p class="help" id="br-status" style="font-size:13px;color:var(--ink)"></p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="b p" type="button" data-br-fetch>最新のブレドスを取り込む</button><button class="b" type="button" id="br-btn">CSV ファイルから取り込む</button><input type="file" id="br-file" accept=".csv,text/csv" hidden></div>
+    <p class="help">データは <a href="https://tradermonty.github.io/market-breadth-analysis/" target="_blank" rel="noopener">Market Breadth Analysis</a> の公開 CSV です。このページに毎日 1 回写しておき、ボタンを押したときに読み込みます。</p>
+   </div>
+  </div>
+  <div class="panel">
+   <div class="ph"><span>このブラウザの保存先</span><span id="ake-badge"></span></div>
+   <div class="pb" id="ake-info"></div>
+   <div class="pb" style="border-top:1px solid var(--bd)"><p class="help" style="margin:0 0 8px">Ake が使えない理由を調べます。別の練習用の保存先で Ake の各手順を試すので、今のデータや保存先は変わりません。</p><span style="display:flex;gap:8px;flex-wrap:wrap"><button class="b sm" type="button" id="ake-diag">Ake を診断する</button><button class="b sm" type="button" id="to-ake" hidden>保存先を Ake に移す</button></span><div id="ake-diag-out" style="margin-top:8px" aria-live="polite"></div></div>
+  </div>
+ </div>
+</section>
+
+<section id="v-doc" role="tabpanel" aria-labelledby="t-doc" hidden>
+ <div class="docs">
+  <div class="panel pb"><h2>TraderMonty Lab について</h2><ul>
+   <li lang="en"><b>Smarter tools for independent traders.</b> Open research. Practical tools. Better decisions.</li>
+   <li>この画面は TraderMonty Lab です。考え方は、オープンソースの <a href="https://github.com/tradermonty/claude-trading-skills" target="_blank" rel="noopener">Claude Trading Skills</a> に基づいています。</li></ul></div>
+  <div class="panel pb" id="fmp-setup"><h2>FMP の準備</h2>
+   <p class="help" style="font-size:13px;color:var(--ink)">株価は、あなた自身の FMP（Financial Modeling Prep）のアカウントから、Claude の FMP コネクタ経由で取り込みます。最初に一度だけ、次の準備が必要です。</p>
+   <ol class="steps">
+    <li><b>FMP のアカウントを作る。</b><a href="https://site.financialmodelingprep.com/register" target="_blank" rel="noopener">FMP の登録ページ</a>で登録します。プランによって、取れるデータの範囲が違います。</li>
+    <li><b>Claude に FMP コネクタを追加する。</b>次のどちらかの方法で追加します。
+     <ul>
+      <li>公式コネクタ：Claude の<a href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">設定 → コネクタ</a>で「Financial Modeling Prep」を探して追加し、FMP のアカウントでサインインします。API キーを貼る必要はありません。</li>
+      <li>カスタムコネクタ：同じ画面の「カスタムコネクタを追加」で、URL に <code lang="en">https://financialmodelingprep.com/mcp?apikey=あなたのAPIキー</code> を入れます。API キーは FMP のダッシュボードにあります。この URL はキーそのものなので、人に見せないでください。</li>
+     </ul></li>
+    <li><b>このページで取り込む。</b>銘柄の下の「SPY・QQQ・IWM を取り込む」か、株価ライブラリの「FMP から取り込む」を押します。初回だけ、FMP コネクタを使ってよいかの確認が出ます。</li>
+   </ol>
+   <p class="help">くわしくは FMP の <a href="https://site.financialmodelingprep.com/developer/docs/mcp-server" target="_blank" rel="noopener">MCP サーバーの説明</a>を見てください。取り込んだ株価は、見ている人のブラウザにだけ保存し、ほかの人には送りません。</p>
+  </div>
+  <div class="panel pb"><h2>データ</h2><ul>
+   <li>このページには株価データを同梱していません。株価は、見ている人それぞれの FMP コネクタで取り込む日足か、手元の CSV です。最初に出る SAMPLE は、乱数で作った合成データです。</li>
+   <li>バックテスト：FMP の株価は分割を調整済みで、配当は含みません。配当、現金の金利、税金は計算に入れていません。</li><li>ポートフォリオ：権利落ち日に 1 株あたりの配当を受け取り、再投資するか受け取るかを選べます。配当の履歴は FMP から取り込みます。取り込めていない銘柄は、確認のうえ配当ゼロとして計算します。税金は計算に入れていません。売買コストは、どちらも売買した金額に対して片道ずつかかります。</li>
+   <li>Market Breadth は、S&amp;P 500 の構成銘柄のうち 50 日・200 日移動平均より上で引けた銘柄の割合です。現在の構成銘柄から計算しているため、生存者バイアスと先読みバイアスがあります。計算元は <a href="https://github.com/tradermonty/market-breadth-analysis" target="_blank" rel="noopener">Market Breadth Analysis</a> です。</li>
+   <li>CSV の見出しは <span class="m">date,open,high,low,close,volume</span> です。</li></ul></div>
+  <div class="panel pb"><h2>約定と資金</h2><ul>
+   <li>ロングか現金のどちらかです。保有中は資金をすべて使い、端数株も買えます。</li>
+   <li>終値でシグナルを判定し、1〜3 営業日後の始値で約定します。片道コストは約定額に掛けます。</li>
+   <li>期間の終わりに残った建玉は最後の終値で評価し、勝率と取引回数には含めません。</li>
+   <li>SMA と RSI は、開始日より前の履歴も使って計算します。</li></ul></div>
+  <div class="panel pb"><h2>戦略</h2><ul>
+   <li>移動平均クロス：短期 SMA が長期 SMA より上の間だけ保有します。</li>
+   <li>RSI 逆張り：RSI が買いの値以下で買い、売りの値以上で売ります（Wilder 方式）。</li>
+   <li>買い持ち：期間の最初の約定日に買い、最後まで持ちます。</li>
+   <li>Market Breadth 50日・200日：割合が買いの値以上で買い、売りの値以下で売ります。</li>
+   <li>Market Breadth 50日＋200日：両方が買いの値以上で買い、どちらかが売りの値以下で売ります。</li></ul></div>
+  <div class="panel pb"><h2>指標の定義</h2><ul>
+   <li>CAGR：実際の検証日数から年率にした成長率です。</li>
+   <li>最大ドローダウン：初期資金を含む資産の最高値からの最大の下落率です。</li>
+   <li>シャープレシオ：日次リターンの平均を標本標準偏差で割り、√252 を掛けた値です。無リスク金利は 0％とします。</li>
+   <li>勝率：決済した取引のうち、コスト控除後の損益がプラスだった割合です。</li>
+   <li>保有比率：約定できる最初の日から最終日までのうち、株を持って終えた日の割合です。最終日まで持っている場合も数えます。</li><li>期間のリターン：期間が 1 年未満のときは、CAGR（年率）の代わりに大きく表示します。</li></ul></div>
+  <div class="panel pb"><h2>読み方の注意</h2><ul>
+   <li>1 銘柄ずつの検証です。期間全体の結果は、すべて検証に使ったデータの中での成績（インサンプル）です。</li>
+   <li>SMA の比較は、同じ期間で一番よい組み合わせを探すだけです。将来も同じ優位があることは確かめられません。</li>
+   <li>投資の助言ではありません。過去の成績は将来を保証しません。</li>
+   <li>参考：<a href="https://github.com/tradermonty/claude-trading-skills/tree/main/skills/backtest-expert" target="_blank" rel="noopener">Claude Trading Skills / backtest-expert</a></li></ul></div>
+  <div class="panel pb"><h2>保存の仕組み</h2><p class="pwrow"><a class="pw" href="https://github.com/shiguredo/ake" target="_blank" rel="noopener" lang="en">Powered by <b>Ake</b></a><a href="https://github.com/shiguredo/ake" target="_blank" rel="noopener" lang="en">github.com/shiguredo/ake</a></p><ul>
+   <li>株価、ブレドス、保存した実験は <a href="https://github.com/shiguredo/ake" target="_blank" rel="noopener">Ake</a>（時雨堂、Apache License 2.0）で、このブラウザの中に保存します。Parquet ファイルは OPFS に、Iceberg の目録は IndexedDB に入ります。</li>
+   <li>保存先は見ている人のブラウザだけです。ブラウザのサイトデータを消すと消えます。</li>
+   <li>Ake を起動できない端末では、ブラウザ標準の IndexedDB に保存します。</li>
+   <li>Ake は開発中のライブラリです（同梱版 2026.1.0-canary.6）。ライセンス文は <a href="ake/LICENSE.txt" target="_blank">ake/LICENSE.txt</a>です。</li></ul></div>
+  <div class="panel pb"><h2>表示</h2><div class="fld" style="max-width:280px"><label for="pl">上昇と下落の色</label><select class="in" id="pl"><option value="gr">緑と赤</option><option value="bo">青とオレンジ（色の見分けにくさに配慮）</option></select></div></div>
+  <div class="panel pb"><h2>キーボード</h2><dl class="kv">
+   <dt><kbd>⌘</kbd> <kbd>↵</kbd></dt><dd>バックテストを実行（Windows は Ctrl＋Enter）</dd>
+   <dt><kbd>1</kbd>〜<kbd>5</kbd></dt><dd>上のタブを切り替え</dd>
+   <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>グラフにフォーカスがあるとき、日付を動かす</dd>
+   <dt><kbd>/</kbd></dt><dd>株価ライブラリの銘柄コード欄へ移動</dd></dl></div>
+ </div>
+</section>
+</main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="i18n.js"></script>
+<script src="rules.js"></script>
+<script src="reader.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

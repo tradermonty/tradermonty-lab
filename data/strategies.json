@@ -1,0 +1,837 @@
+{
+ "schema": "tml-strategy-card/1",
+ "cards": [
+  {
+   "id": "breadth-timing",
+   "status": "backtested",
+   "category": "timing",
+   "name": {
+    "ja": "Market Breadth Timing",
+    "en": "Market Breadth Timing"
+   },
+   "question": {
+    "ja": "市場の多くの銘柄が上向きのときだけ SPY を持てば、大きな下げを避けられるか。",
+    "en": "If we hold SPY only while most stocks are in uptrends, do we avoid the big declines?"
+   },
+   "skills": [
+    "market-breadth-analyzer",
+    "backtest-expert"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily",
+    "breadth"
+   ],
+   "rule_text": {
+    "ja": "200 日線より上にある S&P 500 銘柄の割合が 55% 以上で買い、45% 以下になったら売って現金にする。",
+    "en": "Buy when 55% or more of S&P 500 stocks are above their 200-day average; sell to cash when it falls to 45% or less."
+   },
+   "rule": {
+    "name": "Market Breadth Timing",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "breadth200"
+      },
+      ">=",
+      55
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "breadth200"
+      },
+      "<=",
+      45
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "from": "2016-12-14"
+   },
+   "reject_if": [
+    {
+     "check": "mdd_vs_bh"
+    },
+    {
+     "check": "trades",
+     "min": 10
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "ブレドスは今の構成銘柄から計算しているため、生存者バイアスがあります。",
+     "取引は 10 年で十数回です。偶然の差と見分けにくい数です。"
+    ],
+    "en": [
+     "Breadth is computed from today's index members, so it has survivorship bias.",
+     "About a dozen trades in ten years is too few to tell skill from luck."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2016-12-14",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0679,
+     "mdd": -0.2398,
+     "sharpe": 0.59,
+     "trades": 14,
+     "exposure": 0.8311
+    },
+    "buy_and_hold": {
+     "cagr": 0.1205,
+     "mdd": -0.341,
+     "sharpe": 0.72
+    }
+   }
+  },
+  {
+   "id": "sma-trend-filter",
+   "status": "backtested",
+   "category": "trend",
+   "name": {
+    "ja": "50/200 日線のトレンドフィルター",
+    "en": "50/200-day trend filter"
+   },
+   "question": {
+    "ja": "50 日線が 200 日線の上にあるときだけ持てば、買い持ちより浅い下げで済むか。",
+    "en": "If we hold only while the 50-day average is above the 200-day, are the declines shallower than buy-and-hold?"
+   },
+   "skills": [
+    "backtest-expert"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "50 日移動平均が 200 日移動平均を上回っている間だけ保有し、下回ったら売る。",
+    "en": "Hold only while the 50-day moving average is above the 200-day; sell when it falls below."
+   },
+   "rule": {
+    "name": "50/200 trend filter",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "sma",
+       "n": 50
+      },
+      ">",
+      {
+       "ind": "sma",
+       "n": 200
+      }
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "sma",
+       "n": 50
+      },
+      "<",
+      {
+       "ind": "sma",
+       "n": 200
+      }
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "mdd_vs_bh"
+    },
+    {
+     "check": "cagr_gap",
+     "max_pt": 3
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "移動平均は遅れて動くため、急な下げの最初の部分は避けられません。",
+     "横ばいの相場では売り買いを繰り返し、コストがかさみます。"
+    ],
+    "en": [
+     "Moving averages lag, so the first part of a sudden drop is not avoided.",
+     "In sideways markets it flips in and out, and costs add up."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0706,
+     "mdd": -0.341,
+     "sharpe": 0.56,
+     "trades": 9,
+     "exposure": 0.7724
+    },
+    "buy_and_hold": {
+     "cagr": 0.0835,
+     "mdd": -0.5647,
+     "sharpe": 0.51
+    }
+   }
+  },
+  {
+   "id": "rsi2-pullback",
+   "status": "backtested",
+   "category": "mean-reversion",
+   "name": {
+    "ja": "RSI(2) の押し目買い",
+    "en": "RSI(2) pullback"
+   },
+   "question": {
+    "ja": "上昇トレンドの中の短い売られすぎは、数日で戻るか。",
+    "en": "Inside an uptrend, do short oversold dips bounce back within days?"
+   },
+   "skills": [
+    "backtest-expert",
+    "trade-hypothesis-ideator"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "終値が 200 日移動平均より上で、RSI(2) が 10 以下になったら買う。終値が 5 日移動平均を上回ったら売る。",
+    "en": "Buy when the close is above the 200-day average and RSI(2) is 10 or lower. Sell when the close rises above the 5-day average."
+   },
+   "rule": {
+    "name": "RSI(2) pullback",
+    "entry": {
+     "all": [
+      {
+       "cmp": [
+        {
+         "ind": "rsi",
+         "n": 2
+        },
+        "<=",
+        10
+       ]
+      },
+      {
+       "cmp": [
+        {
+         "ind": "close"
+        },
+        ">",
+        {
+         "ind": "sma",
+         "n": 200
+        }
+       ]
+      }
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      ">",
+      {
+       "ind": "sma",
+       "n": 5
+      }
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "trades",
+     "min": 30
+    },
+    {
+     "check": "cagr",
+     "min_pct": 0
+    },
+    {
+     "check": "mdd_vs_bh"
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "保有する日が少ないので、買い持ちと CAGR を直接比べると不利に見えます。",
+     "翌日の始値で約定するため、終値で約定する解説より成績が落ちます。"
+    ],
+    "en": [
+     "It is in the market on few days, so its CAGR looks weak next to buy-and-hold.",
+     "Fills are at the next open, so results are worse than write-ups that fill at the close."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.022,
+     "mdd": -0.1499,
+     "sharpe": 0.37,
+     "trades": 161,
+     "exposure": 0.1095
+    },
+    "buy_and_hold": {
+     "cagr": 0.0835,
+     "mdd": -0.5647,
+     "sharpe": 0.51
+    }
+   }
+  },
+  {
+   "id": "faber-10m-sma",
+   "status": "backtested",
+   "category": "trend",
+   "name": {
+    "ja": "フェイバーの 10 か月移動平均",
+    "en": "Faber 10-month moving average"
+   },
+   "question": {
+    "ja": "価格が長期の平均より上のときだけ持つという単純な決まりで、大きな下げを避けつつ成長も保てるか。",
+    "en": "Does the simple rule of holding only above the long-term average avoid big declines while keeping most of the growth?"
+   },
+   "source": {
+    "ja": "Mebane Faber「A Quantitative Approach to Tactical Asset Allocation」（2007 年）。論文と同じく月末だけ判定し、10 か月移動平均は日足の 210 日移動平均で近似しています。",
+    "en": "Mebane Faber, \"A Quantitative Approach to Tactical Asset Allocation\" (2007). As in the paper, it checks only at month-end; the 10-month average is approximated by the 210-day average on daily bars."
+   },
+   "skills": [
+    "backtest-expert"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "月の最終営業日に、終値が 210 日移動平均（約 10 か月）より上なら持ち、下なら売って現金にする。",
+    "en": "On the last trading day of each month, hold if the close is above the 210-day (about 10-month) average; otherwise sell to cash."
+   },
+   "rule": {
+    "name": "Faber 10-month",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      ">",
+      {
+       "ind": "sma",
+       "n": 210
+      }
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      "<",
+      {
+       "ind": "sma",
+       "n": 210
+      }
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null,
+    "checkOn": "month"
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "mdd_vs_bh"
+    },
+    {
+     "check": "cagr_gap",
+     "max_pt": 3
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "月末まで待つので、月の途中の急な下げはそのまま受けます。",
+     "効果の多くは 2008 年のような長い下げを避けたことから来ています。"
+    ],
+    "en": [
+     "It waits for month-end, so it takes the full hit of a sharp drop within a month.",
+     "Most of the benefit comes from sitting out long bear markets such as 2008."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0641,
+     "mdd": -0.2619,
+     "sharpe": 0.55,
+     "trades": 15,
+     "exposure": 0.7831
+    },
+    "buy_and_hold": {
+     "cagr": 0.0835,
+     "mdd": -0.5647,
+     "sharpe": 0.51
+    }
+   }
+  },
+  {
+   "id": "connors-double-7s",
+   "status": "backtested",
+   "category": "mean-reversion",
+   "name": {
+    "ja": "コナーズの Double 7s",
+    "en": "Connors Double 7s"
+   },
+   "question": {
+    "ja": "上昇トレンドの中で 7 日間の安値をつけたら買い、7 日間の高値で売れば、短い押し目を拾えるか。",
+    "en": "Inside an uptrend, does buying a 7-day low and selling a 7-day high capture short pullbacks?"
+   },
+   "source": {
+    "ja": "Larry Connors・Cesar Alvarez『Short Term Trading Strategies That Work』（2008 年）。",
+    "en": "Larry Connors and Cesar Alvarez, Short Term Trading Strategies That Work (2008)."
+   },
+   "skills": [
+    "backtest-expert"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "終値が 200 日移動平均より上で、終値が過去 7 日の最安値になったら買う。終値が過去 7 日の最高値になったら売る。",
+    "en": "Buy when the close is above the 200-day average and is the lowest close of the last 7 days. Sell when the close is the highest close of the last 7 days."
+   },
+   "rule": {
+    "name": "Double 7s",
+    "entry": {
+     "all": [
+      {
+       "cmp": [
+        {
+         "ind": "close"
+        },
+        ">",
+        {
+         "ind": "sma",
+         "n": 200
+        }
+       ]
+      },
+      {
+       "cmp": [
+        {
+         "ind": "close"
+        },
+        "<=",
+        {
+         "ind": "lowest",
+         "n": 7,
+         "of": "close"
+        }
+       ]
+      }
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      ">=",
+      {
+       "ind": "highest",
+       "n": 7,
+       "of": "close"
+      }
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "trades",
+     "min": 30
+    },
+    {
+     "check": "cagr",
+     "min_pct": 0
+    },
+    {
+     "check": "mdd_vs_bh"
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "元の本は終値で約定する前提です。ここでは翌日の始値なので、成績は本より下がります。",
+     "保有する日が少ないので、CAGR は買い持ちより低く出ます。比べるなら最大下落と取引あたりの成績です。"
+    ],
+    "en": [
+     "The book assumes fills at the close; here fills are at the next open, so results are lower than the book's.",
+     "It is in the market on few days, so its CAGR is lower than buy-and-hold; compare drawdown and per-trade results instead."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0396,
+     "mdd": -0.1463,
+     "sharpe": 0.44,
+     "trades": 200,
+     "exposure": 0.3003
+    },
+    "buy_and_hold": {
+     "cagr": 0.0835,
+     "mdd": -0.5647,
+     "sharpe": 0.51
+    }
+   }
+  },
+  {
+   "id": "breadth50-washout",
+   "status": "hypothesis",
+   "category": "mean-reversion",
+   "name": {
+    "ja": "ブレドス 50 日の売られすぎからの戻り",
+    "en": "Breadth-50 washout rebound"
+   },
+   "question": {
+    "ja": "50 日線より上の銘柄が 20% を割るほど売られた後、戻り始めたところで買えば報われるか。",
+    "en": "After a washout where fewer than 20% of stocks are above their 50-day average, does buying the turn pay off?"
+   },
+   "skills": [
+    "market-breadth-analyzer",
+    "trade-hypothesis-ideator"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily",
+    "breadth"
+   ],
+   "rule_text": {
+    "ja": "50 日線より上にある S&P 500 銘柄の割合が 20% を上に抜けたら買い、20 営業日たったら売る。",
+    "en": "Buy when the share of S&P 500 stocks above their 50-day average crosses back above 20%; sell after 20 trading days."
+   },
+   "rule": {
+    "name": "Breadth-50 washout",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "breadth50"
+      },
+      "crossesAbove",
+      20
+     ]
+    },
+    "exit": "none",
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": 20
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "from": "2016-12-14"
+   },
+   "reject_if": [
+    {
+     "check": "trades",
+     "min": 10
+    },
+    {
+     "check": "cagr",
+     "min_pct": 0
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "こうした急落は 10 年に数回しかなく、取引がとても少なくなります。",
+     "2020 年 3 月のように、戻り始めてから再び下げる例もあります。"
+    ],
+    "en": [
+     "Washouts happen only a few times a decade, so there are very few trades.",
+     "As in March 2020, a rebound can fail and fall again."
+    ]
+   }
+  },
+  {
+   "id": "52w-high-breakout",
+   "status": "rejected",
+   "category": "breakout",
+   "name": {
+    "ja": "52 週高値ブレイク",
+    "en": "52-week high breakout"
+   },
+   "question": {
+    "ja": "1 年の高値を超えたときに乗れば、強い流れに乗り続けられるか。",
+    "en": "If we enter when price makes a new one-year high, do we stay with strong trends?"
+   },
+   "skills": [
+    "backtest-expert",
+    "trade-hypothesis-ideator"
+   ],
+   "symbol": "QQQ",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "終値が前日までの 252 日の高値を上回ったら買う。終値が 50 日移動平均を下回ったら売る。",
+    "en": "Buy when the close exceeds the highest high of the prior 252 days. Sell when the close falls below the 50-day average."
+   },
+   "rule": {
+    "name": "52-week high breakout",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      ">",
+      {
+       "ind": "highest",
+       "n": 252,
+       "of": "high",
+       "ago": 1
+      }
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "close"
+      },
+      "<",
+      {
+       "ind": "sma",
+       "n": 50
+      }
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "cagr_gap",
+     "max_pt": 2
+    },
+    {
+     "check": "mdd_vs_bh"
+    },
+    {
+     "check": "trades",
+     "min": 30
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "高値を超えた翌日に高く買うことが多く、だましも多い型です。",
+     "1 銘柄だけの結果なので、ほかの指数でも試してください。"
+    ],
+    "en": [
+     "It often buys high the day after the breakout, and false breakouts are common.",
+     "This is one symbol; try other indexes too."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0259,
+     "mdd": -0.2226,
+     "sharpe": 0.32,
+     "trades": 47,
+     "exposure": 0.3898
+    },
+    "buy_and_hold": {
+     "cagr": 0.1432,
+     "mdd": -0.5355,
+     "sharpe": 0.71
+    }
+   }
+  },
+  {
+   "id": "rsi14-contrarian",
+   "status": "rejected",
+   "category": "mean-reversion",
+   "name": {
+    "ja": "RSI(14) 30/70 の逆張り",
+    "en": "RSI(14) 30/70 contrarian"
+   },
+   "question": {
+    "ja": "教科書どおりの「30 で買って 70 で売る」は、指数で通用するか。",
+    "en": "Does the textbook \"buy at 30, sell at 70\" work on an index?"
+   },
+   "skills": [
+    "backtest-expert"
+   ],
+   "symbol": "SPY",
+   "data": [
+    "daily"
+   ],
+   "rule_text": {
+    "ja": "RSI(14) が 30 以下で買い、70 以上で売る。",
+    "en": "Buy when RSI(14) is 30 or lower; sell when it is 70 or higher."
+   },
+   "rule": {
+    "name": "RSI(14) 30/70",
+    "entry": {
+     "cmp": [
+      {
+       "ind": "rsi",
+       "n": 14
+      },
+      "<=",
+      30
+     ]
+    },
+    "exit": {
+     "cmp": [
+      {
+       "ind": "rsi",
+       "n": 14
+      },
+      ">=",
+      70
+     ]
+    },
+    "stopLossPct": null,
+    "takeProfitPct": null,
+    "trailingStopPct": null,
+    "maxHoldDays": null
+   },
+   "execution": {
+    "lag": 1,
+    "cost_bps": 5
+   },
+   "period": {
+    "years": 20
+   },
+   "reject_if": [
+    {
+     "check": "trades",
+     "min": 30
+    },
+    {
+     "check": "cagr_gap",
+     "max_pt": 3
+    },
+    {
+     "check": "mdd_vs_bh"
+    }
+   ],
+   "pitfalls": {
+    "ja": [
+     "強い上昇相場では 30 まで下がらず、長く現金のままになります。",
+     "売られすぎがさらに売られる局面では、深い下げをそのまま受けます。"
+    ],
+    "en": [
+     "In strong bull markets RSI rarely reaches 30, so it sits in cash for long stretches.",
+     "When oversold keeps getting more oversold, it takes the full decline."
+    ]
+   },
+   "evidence": {
+    "as_of": "2026-12-11",
+    "period": [
+     "2006-12-11",
+     "2026-12-11"
+    ],
+    "engine": "TraderMonty Lab (daily bars, split-adjusted, no dividends, cash earns 0%)",
+    "strategy": {
+     "cagr": 0.0451,
+     "mdd": -0.5647,
+     "sharpe": 0.35,
+     "trades": 17,
+     "exposure": 0.4033
+    },
+    "buy_and_hold": {
+     "cagr": 0.0835,
+     "mdd": -0.5647,
+     "sharpe": 0.51
+    }
+   }
+  }
+ ]
+}
