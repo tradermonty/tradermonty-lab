@@ -1,0 +1,10 @@
+{
+  "name": "tradermonty-lab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TraderMonty Lab: in-browser backtesting artifact",
+  "license": "MIT",
+  "dependencies": {
+    "@shiguredo/ake": "2026.1.0-canary.6"
+  }
+}

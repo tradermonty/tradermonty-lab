@@ -5,6 +5,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 
 - Live page: https://claude.ai/artifact/LHAtMkqQJebsXiZw4Cy1Da
 - Storage engine: [Ake](https://github.com/shiguredo/ake) by Shiguredo (browser Iceberg storage on OPFS; falls back to IndexedDB)
+  - `package.json` declares `@shiguredo/ake` 2026.1.0-canary.6 so GitHub's dependency graph sees it. The app itself loads the copy in `ake/` (some files patched for the iPad dedicated-worker mode); no build step or `npm install` is needed to run it.
 - Methods: [Claude Trading Skills](https://github.com/tradermonty/claude-trading-skills)
 
 - `index.html`, `app.js` — page and engine
