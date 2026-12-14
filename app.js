@@ -48,6 +48,18 @@ const EXP_SCHEMA = { id: "string", saved_ms: "float64", json: "string" };
 
 // each step gets a deadline so a stalled browser API cannot freeze the page
 const within = (ms, pr, label) => Promise.race([pr, new Promise((_, ng) => setTimeout(() => ng(new Error(label + " が " + ms / 1000 + " 秒たっても終わりません")), ms))]);
+// Visit marker: tells "the browser wiped this page's storage" apart from "the page opened at a different address".
+const VISIT = (() => {
+  const v = { origin: location.origin, first: null, count: 0, ok: false };
+  try {
+    const o = JSON.parse(localStorage.getItem("cts-visit") || "null");
+    v.first = (o && o.first) || new Date().toISOString(); v.count = ((o && o.count) || 0) + 1;
+    localStorage.setItem("cts-visit", JSON.stringify({ first: v.first, count: v.count }));
+    v.ok = true;
+  } catch (e) { v.err = String((e && e.message) || e); }
+  return v;
+})();
+function visitFmt(iso) { const d = new Date(iso); const z = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; }
 function browserName() {
   const ua = navigator.userAgent;
   let m;
@@ -1043,7 +1055,7 @@ async function renderAkeInfo() {
       lead += `</p><dl class="kv" style="margin-top:8px"><dt>使用量</dt><dd class="n">${st.usageBytes != null ? (st.usageBytes / 1048576).toFixed(1) + " MB" : "不明"}</dd><dt>永続化</dt><dd>${st.persisted ? "あり" : "なし（容量が足りないとブラウザが消すことがあります）"}</dd><dt>テーブル</dt><dd>${parts.join("、")}</dd></dl><p class="help" style="display:none">`;
     } catch (e) { console.warn(e); }
   }
-  el.innerHTML = `<p class="help" style="font-size:13px;color:var(--ink);margin:0">${lead}</p><dl class="kv" style="margin-top:8px"><dt>ブラウザ</dt><dd>${esc(state.browser || browserName())}</dd></dl>${diag ? `<details class="diag"><summary>ブラウザの機能の確認結果</summary><div class="scroll"><table><thead><tr><th scope="col">確認した機能</th><th scope="col" class="tl">結果</th><th scope="col" class="tl">詳細</th></tr></thead><tbody>${diag}</tbody></table></div></details>` : ""}`;
+  el.innerHTML = `<p class="help" style="font-size:13px;color:var(--ink);margin:0">${lead}</p><dl class="kv" style="margin-top:8px"><dt>ブラウザ</dt><dd>${esc(state.browser || browserName())}</dd><dt>このページの住所</dt><dd class="m" style="word-break:break-all">${esc(VISIT.origin)}</dd><dt>保存の記録</dt><dd>${VISIT.ok ? `${esc(visitFmt(VISIT.first))} から ${VISIT.count} 回目の表示` : `記録できません（${esc(VISIT.err || "")}）`}</dd></dl>${diag ? `<details class="diag"><summary>ブラウザの機能の確認結果</summary><div class="scroll"><table><thead><tr><th scope="col">確認した機能</th><th scope="col" class="tl">結果</th><th scope="col" class="tl">詳細</th></tr></thead><tbody>${diag}</tbody></table></div></details>` : ""}`;
 }
 const FMP_ERR = {
   needs_reauth: "FMP の接続が切れています。claude.ai の設定 → コネクタで接続し直してください。",
