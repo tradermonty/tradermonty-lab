@@ -142,7 +142,7 @@
     "保存先を確認しています。その間も、同梱の株価でバックテストできます。": "Checking storage. You can backtest the bundled prices meanwhile.",
     "株価、ブレドス、保存した実験を、Parquet ファイル（OPFS）と Iceberg の目録（IndexedDB）として、このブラウザに保存しています。": "Prices, breadth and saved experiments are stored in this browser as Parquet files (OPFS) with an Iceberg catalog (IndexedDB).",
     "使用量": "Usage", "永続化": "Persistent", "あり": "Yes", "なし（容量が足りないとブラウザが消すことがあります）": "No (the browser may clear it when space runs low)", "テーブル": "Tables",
-    "ブラウザ": "Browser", "確認した機能": "Feature checked", "詳細": "Details", "安全な接続": "Secure context", "保存の永続化の要求": "Persistent storage request",
+    "ブラウザ": "Browser", "このページの住所": "Page address", "保存の記録": "Visit record", "確認した機能": "Feature checked", "詳細": "Details", "安全な接続": "Secure context", "保存の永続化の要求": "Persistent storage request",
     "許可": "Granted", "不許可": "Denied", "失敗": "Failed", "不明なブラウザ": "Unknown browser", "iOS / iPadOS の WebKit": "iOS / iPadOS WebKit",
     "ブラウザの機能が足りません": "This browser lacks required features", "Ake は Safari 27 以降が必要です。この WebKit では使えません": "Ake needs Safari 27 or later; it cannot run on this WebKit",
     "ほかのタブが使用中です": "Another tab is using it", "中断されました": "Aborted",
@@ -182,6 +182,8 @@
   const title = (s) => s.replace(/Breadth 50\+200日/g, "Breadth 50+200d").replace(/Breadth 50日/g, "Breadth 50d").replace(/Breadth 200日/g, "Breadth 200d").replace(/買い持ち/g, "Buy & hold").replace(/（/g, " (").replace(/）/g, ")");
   const lagEn = (l) => (l === "翌営業日" ? "next-day" : l.replace("営業日後", "-day-later"));
   const R = [
+    [/^(\d{4}-\d\d-\d\d \d\d:\d\d) から (\d+) 回目の表示$/, (m) => `View ${m[2]} since ${m[1]}`],
+    [/^記録できません（(.*)）$/, (m) => `Cannot record (${m[1]})`],
     [/^ブレドスを読み込めませんでした：(.*)$/, (m) => "Could not load breadth: " + m[1]],
     [/^(.+)（(\d+)\/(\d+)）$/, (m) => `${tr(m[1])} (${m[2]}/${m[3]})`],
     [/^買い持ち (.+?) · 差$/, (m) => `Buy & hold ${m[1]} · diff`],
