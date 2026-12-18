@@ -5,6 +5,8 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 
 - Live page: https://claude.ai/artifact/LHAtMkqQJebsXiZw4Cy1Da
 - Storage engine: [Ake](https://github.com/shiguredo/ake) by Shiguredo (browser Iceberg storage on OPFS; falls back to IndexedDB)
+  - `ake/` is Ake 2026.1.0-canary.7 built from the GitHub source (commit 4b23722; not on npm yet), with `index-classic.js` patched to start `worker-classic.js` (classic SharedWorker) or `worker-dedicated.js` (iOS). Data lives in OPFS directory `cts-lab-v2`; every table is split by a value column (identity partition), because canary.7 always deletes time-partitioned data 30 days after it was written.
+  - `ake-legacy/` is the old canary.6 copy, used only once per browser to copy the old store (`cts-lab`, old file layout canary.7 cannot open) into the new one. The old store is left untouched.
   - `package.json` declares `@shiguredo/ake` 2026.1.0-canary.6 so GitHub's dependency graph sees it. The app itself loads the copy in `ake/` (some files patched for the iPad dedicated-worker mode); no build step or `npm install` is needed to run it.
 - Methods: [Claude Trading Skills](https://github.com/tradermonty/claude-trading-skills)
 
