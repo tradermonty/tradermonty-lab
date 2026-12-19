@@ -16,7 +16,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - `reader.js` — "Read this result with Claude" prompts and parsing
 - `i18n.js` — Japanese → English translation of the rendered page
 - `data/` — strategy cards, idea notebook, breadth CSV, `cts-skills.json` (strategy-design notes condensed from Claude Trading Skills, used by My cards); no price data is bundled
-- `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.6 (see `ake/LICENSE.txt`)
+- `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.7 (see `ake/LICENSE.txt`); `ake-legacy/` holds canary.6 for the one-time migration
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
 - `tests/migration.py` — Ake canary.6 → canary.7 store migration: transient OPFS failure, partial copy, no double writes
 - `tests/alloc_test.js` — TM-001 acceptance cases with hand-computed expectations (Node, no browser)
