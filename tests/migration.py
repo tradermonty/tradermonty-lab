@@ -12,6 +12,10 @@ FAIL_ONCE = """(() => {
   const P = FileSystemDirectoryHandle.prototype, orig = P.getDirectoryHandle;
   P.getDirectoryHandle = function (name, opts) {
     const n = Number(localStorage.getItem("test-fail-legacy") || 0);
+    if (name === "cts-lab" && localStorage.getItem("test-barrier") === "1") {
+      localStorage.setItem("test-arrived", String(Number(localStorage.getItem("test-arrived") || 0) + 1));
+      return new Promise((ok) => { const iv = setInterval(() => { if (localStorage.getItem("test-release") === "1") { clearInterval(iv); ok(orig.call(this, name, opts)); } }, 50); });
+    }
     if (name === "cts-lab" && n > 0) { localStorage.setItem("test-fail-legacy", String(n - 1)); return Promise.reject(new DOMException("injected", "UnknownError")); }
     return orig.call(this, name, opts);
   };
@@ -82,6 +86,35 @@ try:
         c3 = load()
         check("lost localStorage flag: marker in the store prevents a second copy", {k: c3[k] for k in ("prices", "symbols", "breadth", "exps")} == {k: c[k] for k in ("prices", "symbols", "breadth", "exps")} and c3["flag"] is not None, c3)
         check("migration marker is not shown as an experiment", pg.evaluate("window.__lab.state.exps.every((x) => !String(x.id).startsWith('sys:'))"))
+        ctx.close()
+finally:
+    shutil.rmtree(prof, ignore_errors=True)
+
+# Two tabs opening the new store for the first time at the same moment: exactly one copy, one marker.
+prof = tempfile.mkdtemp(prefix="mig2-")
+try:
+    with sync_playwright() as p:
+        kw = {"executable_path": os.environ["CHROME"]} if os.environ.get("CHROME") else {}
+        ctx = p.chromium.launch_persistent_context(prof, args=["--proxy-bypass-list=localhost"], **kw)
+        ctx.add_init_script(FAIL_ONCE)
+        a = ctx.new_page()
+        a.goto(BASE + "ake-legacy/LICENSE.txt"); a.evaluate(SEED)
+        a.evaluate("localStorage.setItem('test-barrier', '1')")
+        b = ctx.new_page()
+        a.goto(APP); b.goto(APP)
+        a.wait_for_function("Number(localStorage.getItem('test-arrived') || 0) >= 1", timeout=90000)
+        a.wait_for_timeout(5000)  # give the second tab every chance to reach the legacy lookup too
+        arrived = a.evaluate("Number(localStorage.getItem('test-arrived'))")
+        check("second tab waits for the migration lock", arrived == 1, arrived)
+        a.evaluate("localStorage.setItem('test-release', '1')")
+        for pg in (a, b):
+            pg.wait_for_function("window.__lab && window.__lab.state.backend === 'ake' && window.__lab.state.migrateErr !== undefined", timeout=90000)
+        errs = [pg.evaluate("window.__lab.state.migrateErr") for pg in (a, b)]
+        check("no migration error in either tab", errs == [None, None], errs)
+        a.reload(); a.wait_for_function("window.__lab && window.__lab.state.backend === 'ake' && window.__lab.state.migrateErr !== undefined", timeout=90000)
+        c = a.evaluate(COUNTS)
+        check("two tabs: one row per key", (c["prices"], c["pricesUnique"], c["symbols"], c["breadth"]) == (5, 5, 2, 2), c)
+        check("two tabs: exactly one marker", c["expIds"] == ["div:TST", "rule:mig1", "sys:ake-v2-migrated"], c)
         ctx.close()
 finally:
     shutil.rmtree(prof, ignore_errors=True)

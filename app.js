@@ -168,7 +168,15 @@ async function legacyAkeExists() {
   const root = await navigator.storage.getDirectory();
   try { await root.getDirectoryHandle(AKE_LEGACY_DIR); return true; } catch (e) { if (e && e.name === "NotFoundError") return false; throw e; }
 }
+// Two tabs opening the new store for the first time must not both copy: the whole check, copy and marker commit run
+// under one origin-wide Web Lock, and the marker and destination are read again inside it.
+const MIGRATION_LOCK = "cts-ake-v2-migration";
 async function migrateLegacyAke(store, t) {
+  if (localStorage.getItem(AKE_MIGRATED)) return;
+  if (!navigator.locks) throw new Error("Web Locks が使えません");
+  await navigator.locks.request(MIGRATION_LOCK, { signal: AbortSignal.timeout(120000) }, () => migrateLegacyAkeLocked(store, t));
+}
+async function migrateLegacyAkeLocked(store, t) {
   if (localStorage.getItem(AKE_MIGRATED)) return;
   const cache = (n) => { try { localStorage.setItem(AKE_MIGRATED, n); } catch { } };
   const mark = async (note) => { t.exps.append({ kind: "sys", id: MIGRATION_MARK, saved_ms: Date.now(), json: JSON.stringify({ note }) }); await store.commit(); cache(note); };

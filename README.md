@@ -18,7 +18,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - `data/` — strategy cards, idea notebook, breadth CSV, `cts-skills.json` (strategy-design notes condensed from Claude Trading Skills, used by My cards); no price data is bundled
 - `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.7 (see `ake/LICENSE.txt`); `ake-legacy/` holds canary.6 for the one-time migration
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
-- `tests/migration.py` — Ake canary.6 → canary.7 store migration: transient OPFS failure, partial copy, no double writes
+- `tests/migration.py` — Ake canary.6 → canary.7 store migration: transient OPFS failure, partial copy, two tabs at once, no double writes
 - `tests/alloc_test.js` — TM-001 acceptance cases with hand-computed expectations (Node, no browser)
 - `tests/alloc_reference.py` — compares `alloc.js` with a separate Python implementation of the TM-001 spec on random synthetic data
 - `tests/tm_ui.py` — screen checks for the TM-001 card and its Portfolio mode with synthetic data
