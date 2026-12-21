@@ -5,6 +5,6 @@
   "description": "TraderMonty Lab: in-browser backtesting artifact",
   "license": "MIT",
   "dependencies": {
-    "@shiguredo/ake": "2026.1.0-canary.6"
+    "@shiguredo/ake": "2026.1.0-canary.8"
   }
 }

@@ -115,8 +115,51 @@ function isSamePartitionDefinition(left, right) {
 	return left.length === right.length && left.every((field, index) => field.transform === right[index]?.transform && field.column === right[index]?.column);
 }
 // src/schema.ts
+/** テーブルのカラムに割り当てられる Iceberg の field ID かを確かめる */
+function isValidFieldId(value) {
+	return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_FIELD_ID;
+}
+/**
+* 公開済みと未公開のスキーマで、両方にあるカラムの ID が一致するかを確かめる
+*
+* どちらが新しくても、末尾追加なら共通部分と合成カラムの ID は変わらない。
+*/
+function compatibleFieldIds(left, right) {
+	return left.partitionColumnId === right.partitionColumnId && left.fields.every((field, index) => {
+		const other = right.fields[index];
+		return other === void 0 || field.name === other.name && field.id === other.id;
+	});
+}
+/** 登録時だけ、保存した定義の後ろに未採番のカラムを追加できる */
+function registrationFieldsOf(fields, ids) {
+	const count = ids.fields.length;
+	return [...resolvedFieldsOf(fields.slice(0, count), ids), ...fields.slice(count)];
+}
+/** 登録後は全カラムの ID を必須にし、列数、順序、名前と明示された ID を照合する */
+function resolvedFieldsOf(fields, ids) {
+	if (ids.fields.length !== fields.length) throw new RangeError(`field id count does not match schema: expected=${ids.fields.length}, actual=${fields.length}`);
+	return fields.map((field, index) => {
+		const stored = ids.fields[index];
+		if (stored?.name !== field.name) throw new RangeError(`column name mismatch: index=${index}, expected=${stored?.name}, actual=${field.name}`);
+		if (field.id !== void 0 && stored.id !== field.id) throw new RangeError(`field id does not match column: name=${field.name}, expected=${stored.id}, actual=${field.id}`);
+		return {
+			...field,
+			id: stored.id
+		};
+	});
+}
 /** テーブル名・ディレクトリ名として使える名前の形式 */
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
+/**
+* プロトタイプを持たない、既定値の対応を作る
+*
+* `__proto__`、`toString`、`constructor` と同名のカラムを既定値として持てるようにする。
+* 通常のオブジェクトでは `__proto__` への代入がプロトタイプの変更として扱われ、
+* `toString` などの継承したプロパティが既定値として見えてしまう。
+*/
+function defaultsRecord() {
+	return Object.create(null);
+}
 /**
 * 既定値の対応に、指定したカラムの既定値があるかどうかを返す
 *
@@ -128,6 +171,18 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
 function hasDefaultValue(defaults, name) {
 	return Object.hasOwn(defaults, name) && defaults[name] !== void 0;
 }
+/**
+* 既定値の対応を 1 つにまとめる
+*
+* `override` の値が `base` の値より優先する。`base` と `override` のどちらも、
+* すべてのカラム名を自身のプロパティとして持つ必要はない。
+*/
+function mergeDefaults(base, override) {
+	const values = defaultsRecord();
+	for (const source of [base, override]) for (const [name, value] of Object.entries(source)) values[name] = value;
+	return values;
+}
+const MAX_FIELD_ID = 0x7fffff37;
 /**
 * テーブル名・ディレクトリ名として使える名前かどうかを検証する
 *
@@ -386,6 +441,12 @@ var Engine = class {
 	/**
 	* 組み立てたスキーマで、テーブルのスキーマを末尾に広げる。
 	*
+	* 既存のカラムの field ID は省略しても引き継ぐ。追加するカラムは左から順に、
+	* パーティション用カラムを含むそれまでの最大 ID を超える ID を指定するか、省略して
+	* 最大 ID の次を割り当てる。既存のカラムを削除するか、名前、型、NULL の許容、並び、
+	* または ID を変更する場合は [`JsError`] を返す。未登録のテーブルを指定した場合、
+	* 追加する ID が不正な場合、または採番できる ID がない場合も同様である。
+	*
 	* 成功しても失敗しても、組み立て中のスキーマは空になる。
 	* @param {number} table
 	*/
@@ -597,18 +658,32 @@ var Engine = class {
 	* テーブルのカラムは、型付きのカラムが追加した順に並び、最後に VARIANT のカラムが並ぶ。
 	* VARIANT のカラムの名前は `payload` で指定する。
 	*
+	* `field_ids` には型付きのカラムの Iceberg の field ID を追加順に並べ、最後に `payload` の
+	* ID を 1 つ加える。パーティション用カラム `_ake_partition_start` の ID は配列に含めず、
+	* `partition_column_id` で指定する。`field_ids` を省略すると型付きのカラムと `payload` に、
+	* `partition_column_id` を省略するとパーティション用カラムに [`Engine::create_table`] と同じ
+	* 規則で ID を割り当てる。
+	*
 	* `partition` は `{"transform": "hour"}` の形の JSON であり、省略した場合は受け付けた
-	* 時刻の 1 時間ごとのパーティションになる。JSON テーブルでは値 transform を使えない
-	* (VARIANT のカラムはパーティションのソースにできない)。
+	* 時刻の 1 時間ごとのパーティションになる。VARIANT の `payload` は、値 transform のソースに
+	* 指定できない。
+	*
+	* `field_ids` の長さが列数と一致しない場合、`partition_column_id` を含む ID が 1 以上
+	* [`ake::iceberg::schema::MAX_FIELD_ID`] 以下でない場合、重複する場合、または採番できる
+	* ID がない場合は [`JsError`] を返す。対応やパーティションが不正な場合、テーブルの
+	* 登録に失敗した場合も [`JsError`] を返す。
 	*
 	* 成功しても失敗しても、組み立て中の対応は空になる。
 	* @param {string} name
 	* @param {string} payload
 	* @param {string | null} [partition]
+	* @param {Int32Array | number[] | null} [field_ids]
+	* @param {number | null} [partition_column_id]
 	* @returns {number}
 	*/
-	createJsonTable(name, payload, partition) {
-		let ptr0, len0, ptr1, len1, ptr2, len2;
+	createJsonTable(name, payload, partition, field_ids, partition_column_id) {
+		const val5 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
+		let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
 		try {
 			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 			len0 = WASM_VECTOR_LEN;
@@ -616,13 +691,16 @@ var Engine = class {
 			len1 = WASM_VECTOR_LEN;
 			ptr2 = isLikeNone(partition) ? 0 : passStringToWasm0(partition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 			len2 = WASM_VECTOR_LEN;
+			ptr3 = isLikeNone(field_ids) ? 0 : passArray32ToWasm0(field_ids, wasm.__wbindgen_malloc);
+			len3 = WASM_VECTOR_LEN;
 		} catch (e) {
+			if (ptr3) wasm.__wbindgen_free(ptr3, len3 * 4, 4);
 			if (ptr2) wasm.__wbindgen_free(ptr2, len2 * 1, 1);
 			if (ptr1) wasm.__wbindgen_free(ptr1, len1 * 1, 1);
 			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
 			throw e;
 		}
-		const ret = wasm.engine_createJsonTable(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+		const ret = wasm.engine_createJsonTable(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] >>> 0;
 	}
@@ -634,14 +712,21 @@ var Engine = class {
 	* 使う spec の ID であり、履歴の添字である。既存のストアを開き直すときに、カタログに
 	* 記録した履歴を渡す。
 	*
+	* `partition_column_id` にはカタログに記録した `_ake_partition_start` の field ID を渡す。
+	* 省略した場合はユーザーカラムの最大 ID の次を割り当てる。ID の範囲、重複、採番に関する
+	* 制約と [`JsError`] を返す条件は [`Engine::create_table`] と同じである。履歴が不正な場合や
+	* `default_spec_id` が履歴にない場合も [`JsError`] を返す。
+	*
 	* 成功しても失敗しても、組み立て中のスキーマは空になる。
 	* @param {string} name
 	* @param {string} partition_specs
 	* @param {number} default_spec_id
+	* @param {number | null} [partition_column_id]
 	* @returns {number}
 	*/
-	createTableWithHistory(name, partition_specs, default_spec_id) {
+	createTableWithHistory(name, partition_specs, default_spec_id, partition_column_id) {
 		const val3 = +default_spec_id;
+		const val4 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
 		let ptr0, len0, ptr1, len1;
 		try {
 			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -653,7 +738,7 @@ var Engine = class {
 			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
 			throw e;
 		}
-		const ret = wasm.engine_createTableWithHistory(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
+		const ret = wasm.engine_createTableWithHistory(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] >>> 0;
 	}
@@ -666,12 +751,23 @@ var Engine = class {
 	* パーティションになる。値 transform (`identity`、`bucket[N]`、`void`) の
 	* カラムは Int64 でなければならない (identity transform だけは String も受け付ける)。
 	*
+	* `partition_column_id` はパーティション用カラム `_ake_partition_start` の Iceberg の
+	* field ID であり、partition spec の field ID とは異なる。明示した ID の最大値の次から、
+	* すべて省略した場合は 1 から、未指定のユーザーカラムに順に割り当てる。
+	* `partition_column_id` を省略した場合は最後に割り当てる。
+	*
+	* パーティション用カラムを含めて、ID は 1 以上 [`ake::iceberg::schema::MAX_FIELD_ID`] 以下で
+	* 重複してはならない。この条件を満たさない場合や採番できる ID がない場合は [`JsError`] を
+	* 返す。スキーマやパーティションが不正な場合、テーブルの登録に失敗した場合も同様である。
+	*
 	* 成功しても失敗しても、組み立て中のスキーマは空になる。
 	* @param {string} name
 	* @param {string | null} [partition]
+	* @param {number | null} [partition_column_id]
 	* @returns {number}
 	*/
-	createTable(name, partition) {
+	createTable(name, partition, partition_column_id) {
+		const val3 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
 		let ptr0, len0, ptr1, len1;
 		try {
 			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
@@ -683,7 +779,7 @@ var Engine = class {
 			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
 			throw e;
 		}
-		const ret = wasm.engine_createTable(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+		const ret = wasm.engine_createTable(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] >>> 0;
 	}
@@ -1160,7 +1256,8 @@ var Engine = class {
 	/**
 	* 指定したセグメントを、組み立て中のスキーマで書き直す
 	*
-	* スキーマは末尾へのカラム追加でなければならない。追加したカラムは NULL で埋める。
+	* 全カラムに field ID があり、スキーマは末尾へのカラム追加でなければならない。
+	* 追加したカラムは NULL で埋める。
 	* 元のセグメントは、カタログが新しいスナップショットを公開するまで一覧に残す。
 	*
 	* `lineage` を省略した場合は行リネージを引き継がず、出力には行リネージのカラムを
@@ -1229,16 +1326,20 @@ var Engine = class {
 	* - `name`: カラム名
 	* - `column_type`: データ型
 	* - `nullable`: NULL を許容するかどうか
+	* - `id`: Iceberg の field ID。省略した場合、新しいカラムにはエンジンが ID を割り当て、
+	*   既存のカラムは [`Engine::alter_table`] で元の ID を引き継ぐ
 	* @param {string} name
 	* @param {ColumnType} column_type
 	* @param {boolean} nullable
+	* @param {number | null} [id]
 	*/
-	schemaAdd(name, column_type, nullable) {
+	schemaAdd(name, column_type, nullable, id) {
 		const val2 = +column_type;
 		const val3 = +nullable;
+		const val4 = +(isLikeNone(id) ? Number.MAX_SAFE_INTEGER : id >> 0);
 		const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 		const len0 = WASM_VECTOR_LEN;
-		wasm.engine_schemaAdd(this.__wbg_ptr, ptr0, len0, val2, val3);
+		wasm.engine_schemaAdd(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
 	}
 	/**
 	* 組み立て中のスキーマを空にする。
@@ -1482,6 +1583,34 @@ var Engine = class {
 		return wasm.engine_startupExpiryCandidateSegments(this.__wbg_ptr) >>> 0;
 	}
 	/**
+	* テーブルのユーザーカラムとパーティション用カラムの field ID を JSON で返す。
+	*
+	* `{"fields":[{"name":"id","id":1}],"partitionColumnId":2}` の形である。共有している
+	* エンジンの既存登録から field ID を読み、metadata.json と一致させるために使う。
+	* `table` が未登録の場合は [`JsError`] を返す。
+	* @param {number} table
+	* @returns {string}
+	*/
+	tableFieldIds(table) {
+		let deferred2_0;
+		let deferred2_1;
+		try {
+			const ret = wasm.engine_tableFieldIds(this.__wbg_ptr, table);
+			var ptr1 = ret[0];
+			var len1 = ret[1];
+			if (ret[3]) {
+				ptr1 = 0;
+				len1 = 0;
+				throw takeFromExternrefTable0(ret[2]);
+			}
+			deferred2_0 = ptr1;
+			deferred2_1 = len1;
+			return getStringFromWasm0(ptr1, len1);
+		} finally {
+			wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+		}
+	}
+	/**
 	* 取り出した書き込みの、書き込むバイト列を取り出して返す。
 	*
 	* バイト列の所有権は呼び出し側へ移るため、同じ操作に対して 2 回目以降は
@@ -1589,10 +1718,14 @@ var IcebergArtifacts = class IcebergArtifacts {
 	}
 	/**
 	* 残るファイルごとに、先頭の行 ID、追加時のスナップショット ID、sequence number を返す。
+	*
+	* 先頭の行 ID を持たない来歴が残っている場合は例外を投げる。`-1` などの代わりの値を
+	* 返すと、呼び出し側が有効な行 ID と取り違えるためである。
 	* @returns {BigInt64Array}
 	*/
 	takeFileOrigins() {
 		const ret = wasm.icebergartifacts_takeFileOrigins(this.__wbg_ptr);
+		if (ret[3]) throw takeFromExternrefTable0(ret[2]);
 		var v1 = getArrayI64FromWasm0(ret[0], ret[1]).slice();
 		wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
 		return v1;
@@ -2027,6 +2160,48 @@ var ParquetFile = class {
 };
 if (Symbol.dispose) ParquetFile.prototype[Symbol.dispose] = ParquetFile.prototype.free;
 /**
+* push で送信する Parquet のデータ本体と Footer の組み立て方。
+*/
+var ParquetPushFile = class ParquetPushFile {
+	static __wrap(ptr) {
+		const obj = Object.create(ParquetPushFile.prototype);
+		obj.__wbg_ptr = ptr;
+		ParquetPushFileFinalization.register(obj, obj.__wbg_ptr, obj);
+		return obj;
+	}
+	__destroy_into_raw() {
+		const ptr = this.__wbg_ptr;
+		this.__wbg_ptr = 0;
+		ParquetPushFileFinalization.unregister(this);
+		return ptr;
+	}
+	free() {
+		const ptr = this.__destroy_into_raw();
+		wasm.__wbg_parquetpushfile_free(ptr, 0);
+	}
+	/**
+	* 変換後の Footer メタデータを取り出す。バイト数と Magic Bytes は含めない。
+	* @returns {Uint8Array}
+	*/
+	takeMetadata() {
+		const ret = wasm.parquetpushfile_takeMetadata(this.__wbg_ptr);
+		var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		return v1;
+	}
+	/**
+	* 元ファイルから残す範囲を、開始位置と終了位置 (含まない) の組の列として取り出す。
+	* @returns {BigUint64Array}
+	*/
+	takeRanges() {
+		const ret = wasm.parquetpushfile_takeRanges(this.__wbg_ptr);
+		var v1 = getArrayU64FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+		return v1;
+	}
+};
+if (Symbol.dispose) ParquetPushFile.prototype[Symbol.dispose] = ParquetPushFile.prototype.free;
+/**
 * 記録されているパニックのメッセージを返す。
 *
 * パニックしていない場合は空文字列を返す。長いメッセージは途中で切れており、
@@ -2099,6 +2274,10 @@ const ParquetFileFinalization = typeof FinalizationRegistry === "undefined" ? {
 	register: () => {},
 	unregister: () => {}
 } : new FinalizationRegistry((ptr) => wasm.__wbg_parquetfile_free(ptr, 1));
+const ParquetPushFileFinalization = typeof FinalizationRegistry === "undefined" ? {
+	register: () => {},
+	unregister: () => {}
+} : new FinalizationRegistry((ptr) => wasm.__wbg_parquetpushfile_free(ptr, 1));
 function addToExternrefTable0(obj) {
 	const idx = wasm.__externref_table_alloc();
 	wasm.__wbindgen_externrefs.set(idx, obj);
@@ -2131,6 +2310,10 @@ function getArrayJsValueFromWasm0(ptr, len) {
 function getArrayU32FromWasm0(ptr, len) {
 	ptr = ptr >>> 0;
 	return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+function getArrayU64FromWasm0(ptr, len) {
+	ptr = ptr >>> 0;
+	return getBigUint64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 function getArrayU8FromWasm0(ptr, len) {
 	ptr = ptr >>> 0;
@@ -2369,6 +2552,51 @@ const COMPRESSION_CODECS = {
 	uncompressed: CompressionCodec.Uncompressed,
 	zstd: CompressionCodec.Zstd
 };
+/** i32 への変換で小数や桁あふれが別の有効な ID に化ける前に検証する */
+function checkedFieldId(id) {
+	if (!isValidFieldId(id)) throw new RangeError(`invalid field id: expected=positive non-reserved integer, actual=${String(id)}`);
+	return id;
+}
+function optionalFieldId(id) {
+	return id === void 0 ? void 0 : checkedFieldId(id);
+}
+/** Wasm の i32 配列へ変換する前に、すべてのカラムの ID を検証する */
+function fieldIdArray(ids) {
+	return Int32Array.from(ids, checkedFieldId);
+}
+/** カラム追加、書き直しでもテーブル作成時と同じ定義を渡す */
+function setSchema(engine, fields, defaults) {
+	engine.schemaClear();
+	for (const field of fields) {
+		engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable, optionalFieldId(field.id));
+		if (defaults !== void 0 && hasDefaultValue(defaults, field.name)) {
+			const value = defaults[field.name];
+			if (value !== void 0) engine.schemaSetDefault(field.name, COLUMN_TYPES[field.type], value);
+		}
+	}
+}
+/** テーブルの field ID の JSON を読み取る */
+function parseTableFieldIds(text) {
+	const parsed = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null) throw new Error(`invalid table field ids: expected=object, actual=${text}`);
+	const rawFields = Reflect.get(parsed, "fields");
+	const partitionColumnId = Reflect.get(parsed, "partitionColumnId");
+	if (!Array.isArray(rawFields)) throw new TypeError(`invalid table field ids: expectedFields=array, actualFields=${JSON.stringify(rawFields)}`);
+	if (!isValidFieldId(partitionColumnId)) throw new Error(`invalid table partition column id: expected=positive non-reserved integer, actual=${JSON.stringify(partitionColumnId)}`);
+	return {
+		fields: rawFields.map((raw, index) => {
+			if (typeof raw !== "object" || raw === null) throw new Error(`invalid table field id entry: index=${index}, expected=object, actual=${JSON.stringify(raw)}`);
+			const name = Reflect.get(raw, "name");
+			const id = Reflect.get(raw, "id");
+			if (typeof name !== "string" || !isValidFieldId(id)) throw new Error(`invalid table field id entry: index=${index}, expectedName=string, actualName=${JSON.stringify(name)}, expectedId=positive non-reserved integer, actualId=${JSON.stringify(id)}`);
+			return {
+				name,
+				id
+			};
+		}),
+		partitionColumnId
+	};
+}
 /**
 * Wasm のインスタンスの準備。最初にエンジンを作るときに始める
 *
@@ -2535,12 +2763,11 @@ var AkeEngine = class AkeEngine {
 		});
 	}
 	/** テーブルを作り、その ID を返す */
-	createTable(name, fields, partition) {
+	createTable(name, fields, partition, partitionColumnId) {
 		return call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
-			return engine.createTable(name, partition === void 0 ? void 0 : JSON.stringify(normalizePartition(partition)));
+			setSchema(engine, fields);
+			return engine.createTable(name, partition === void 0 ? void 0 : JSON.stringify(normalizePartition(partition)), optionalFieldId(partitionColumnId));
 		});
 	}
 	/**
@@ -2549,12 +2776,11 @@ var AkeEngine = class AkeEngine {
 	* `partitions` は spec ID の昇順に並ぶ spec の指定である。既存のストアを開き直すときに、
 	* カタログに記録した履歴を渡す。`defaultSpecId` は新しい書き込みに使う spec の ID である。
 	*/
-	createTableWithHistory(name, fields, partitions, defaultSpecId) {
+	createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId) {
 		return call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
-			return engine.createTableWithHistory(name, JSON.stringify(partitions), defaultSpecId);
+			setSchema(engine, fields);
+			return engine.createTableWithHistory(name, JSON.stringify(partitions), defaultSpecId, optionalFieldId(partitionColumnId));
 		});
 	}
 	/** テーブルの partition spec を変更し、履歴に同じ spec が無ければ末尾へ追加し、あればその spec へ切り替えて、現在の spec の ID を返す */
@@ -2565,12 +2791,15 @@ var AkeEngine = class AkeEngine {
 	partitionSpecs(table) {
 		return call(() => parsePartitionHistory(this.#engine.partitionSpecs(table)));
 	}
+	/** テーブルの field ID を返す */
+	tableFieldIds(table) {
+		return call(() => parseTableFieldIds(this.#engine.tableFieldIds(table)));
+	}
 	/** テーブルのスキーマを、末尾へのカラム追加で広げる */
 	alterTable(table, fields) {
 		call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
+			setSchema(engine, fields);
 			engine.alterTable(table);
 		});
 	}
@@ -2599,13 +2828,13 @@ var AkeEngine = class AkeEngine {
 	*
 	* `payload` は、テキストの全体を入れる VARIANT のカラムの名前である。
 	*/
-	createJsonTable(name, columns, payload, shredded, partition) {
+	createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId) {
 		return call(() => {
 			const engine = this.#engine;
 			engine.jsonMappingClear();
 			for (const column of columns) engine.jsonMappingAdd(column.name, column.key, JSON_COLUMN_TYPES[column.type], column.nullable);
 			for (const key of shredded) engine.jsonShreddingAdd(key);
-			return engine.createJsonTable(name, payload, JSON.stringify(partition));
+			return engine.createJsonTable(name, payload, JSON.stringify(partition), fieldIds === void 0 ? void 0 : fieldIdArray(fieldIds), optionalFieldId(partitionColumnId));
 		});
 	}
 	/**
@@ -2860,12 +3089,7 @@ var AkeEngine = class AkeEngine {
 	rewriteSegments(table, paths, fields, defaults, lineage) {
 		return call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) {
-				engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
-				const value = hasDefaultValue(defaults, field.name) ? defaults[field.name] : void 0;
-				if (value !== void 0) engine.schemaSetDefault(field.name, COLUMN_TYPES[field.type], value);
-			}
+			setSchema(engine, fields, defaults);
 			return engine.rewriteSegments(table, [...paths], lineage === void 0 ? void 0 : JSON.stringify(lineage));
 		});
 	}
@@ -2999,6 +3223,8 @@ var EngineRunner = class EngineRunner {
 	#compactionWaiter;
 	/** 同時に依頼された手動のコンパクションが共有する処理 */
 	#compacting;
+	/** 手動のコンパクションと書き換えの依頼を、1 つずつ実行する待ち行列 */
+	#compactionQueue = Promise.resolve();
 	/** テーブル名からエンジンのテーブル ID への対応 */
 	#tables = /* @__PURE__ */ new Map();
 	/** 実行中の I/O の処理。実行していない間は undefined */
@@ -3054,14 +3280,14 @@ var EngineRunner = class EngineRunner {
 		return this.#engine.startupExpiryCandidates();
 	}
 	/** テーブルを作る */
-	createTable(name, fields, partition) {
+	createTable(name, fields, partition, partitionColumnId) {
 		this.#ensureUsable();
-		this.#tables.set(name, this.#engine.createTable(name, fields, partition));
+		this.#tables.set(name, this.#engine.createTable(name, fields, partition, partitionColumnId));
 	}
 	/** partition spec の履歴を持つテーブルを作る */
-	createTableWithHistory(name, fields, partitions, defaultSpecId) {
+	createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId) {
 		this.#ensureUsable();
-		this.#tables.set(name, this.#engine.createTableWithHistory(name, fields, partitions, defaultSpecId));
+		this.#tables.set(name, this.#engine.createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId));
 	}
 	/**
 	* テーブルの partition spec を変更し、履歴に同じ spec が無ければ末尾へ追加し、あれば
@@ -3087,6 +3313,13 @@ var EngineRunner = class EngineRunner {
 		if (tableId === void 0) throw new RangeError(`unknown table: name=${name}`);
 		return this.#engine.partitionSpecs(tableId);
 	}
+	/** テーブルの field ID を返す。共有しているエンジンの既存登録を読むために使う */
+	fieldIdsOf(name) {
+		this.#ensureUsable();
+		const tableId = this.#tables.get(name);
+		if (tableId === void 0) throw new RangeError(`unknown table: name=${name}`);
+		return this.#engine.tableFieldIds(tableId);
+	}
 	/** テーブルのスキーマを、末尾へのカラム追加で広げる */
 	alterTable(name, fields) {
 		this.#ensureUsable();
@@ -3109,9 +3342,9 @@ var EngineRunner = class EngineRunner {
 		return status;
 	}
 	/** JSON のテキストを行として取り込むテーブルを作る */
-	createJsonTable(name, columns, payload, shredded, partition) {
+	createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId) {
 		this.#ensureUsable();
-		this.#tables.set(name, this.#engine.createJsonTable(name, columns, payload, shredded, partition));
+		this.#tables.set(name, this.#engine.createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId));
 	}
 	/**
 	* JSON のテキストを 1 件 1 行として、テーブルに追加する
@@ -3177,12 +3410,12 @@ var EngineRunner = class EngineRunner {
 	async compact() {
 		this.#ensureUsable();
 		if (this.#compacting !== void 0) return this.#compacting;
-		const compacting = this.#compact();
+		const compacting = this.#serializeCompaction(() => this.#compact());
 		this.#compacting = compacting;
 		try {
 			return await compacting;
 		} finally {
-			this.#compacting = void 0;
+			if (this.#compacting === compacting) this.#compacting = void 0;
 		}
 	}
 	/**
@@ -3190,17 +3423,13 @@ var EngineRunner = class EngineRunner {
 	*
 	* 出力を確定済みの一覧へ追加し、元のセグメントも一覧に残す。Iceberg のカタログを
 	* 切り替えた後に finalize で元のセグメントを削除する。
+	*
+	* 同時に依頼された書き換えやコンパクションは、依頼された順に 1 つずつ実行する。
+	* 自動で始まったコンパクションが進行中の場合は、その終了を待ってから書き換える。
 	*/
 	async rewrite(tables, lineage, minSegments) {
 		this.#ensureUsable();
-		if (this.#compacting !== void 0) return this.#compacting;
-		const rewriting = this.#rewrite(tables, lineage, minSegments);
-		this.#compacting = rewriting;
-		try {
-			return await rewriting;
-		} finally {
-			this.#compacting = void 0;
-		}
+		return await this.#serializeCompaction(() => this.#rewrite(tables, lineage, minSegments));
 	}
 	/**
 	* 指定したセグメントを、指定したスキーマで書き直す
@@ -3210,27 +3439,39 @@ var EngineRunner = class EngineRunner {
 	*
 	* `lineage` を省略した場合は行リネージを引き継がない。まだカタログへ公開していない
 	* セグメントは行 ID を持たないため、書き直すときは省略する。
+	*
+	* 同時に依頼された書き換えやコンパクションは、依頼された順に 1 つずつ実行する。
+	* 自動で始まったコンパクションが進行中の場合は、その終了を待ってから書き換える。
 	*/
 	async rewriteSegments(table, paths, fields, defaults, lineage) {
 		this.#ensureUsable();
 		const tableId = this.#tables.get(table);
 		if (tableId === void 0) throw new RangeError(`unknown table: name=${table}`);
-		if (this.#compacting !== void 0) return this.#compacting;
-		const rewriting = this.#rewriteSegments(tableId, paths, fields, defaults, lineage);
-		this.#compacting = rewriting;
+		return await this.#serializeCompaction(() => this.#rewriteSegments(tableId, paths, fields, defaults, lineage));
+	}
+	/**
+	* 手動のコンパクションと書き換えを、依頼された順に 1 つずつ実行する
+	*
+	* エンジンは進行中のコンパクションの完了を待つ処理を共有するため、別の依頼が進行中に
+	* 来ると、その依頼の結果を自分の結果として受け取ることがある。書き換えの対象や
+	* スキーマは依頼ごとに違うため、結果を共有せず、1 つずつ実行する。
+	*/
+	async #serializeCompaction(operation) {
+		const previous = this.#compactionQueue;
+		const { promise: release, resolve } = Promise.withResolvers();
+		this.#compactionQueue = (async () => {
+			await previous;
+			await release;
+		})();
+		await previous;
 		try {
-			return await rewriting;
+			return await operation();
 		} finally {
-			this.#compacting = void 0;
+			resolve();
 		}
 	}
-	/** 指定したセグメントを、指定したスキーマで 1 回書き直す */
-	async #rewriteSegments(tableId, paths, fields, defaults, lineage) {
-		this.#ensureUsable();
-		if (!this.#engine.isCompacting() && !this.#engine.rewriteSegments(tableId, paths, fields, defaults, lineage)) return {
-			compacted: 0,
-			replaced: 0
-		};
+	/** 進行中のコンパクションの結末を待つ */
+	async #awaitCompactionOutcome() {
 		const { promise, resolve, reject } = Promise.withResolvers();
 		this.#compactionWaiter = {
 			resolve,
@@ -3239,12 +3480,37 @@ var EngineRunner = class EngineRunner {
 		this.#schedule();
 		const outcome = await promise;
 		this.#ensureUsable();
+		return outcome;
+	}
+	/**
+	* エンジンが行っているコンパクションが終わるまで待つ
+	*
+	* 自動で始まったコンパクションの結果は、書き換えの依頼の結果ではない。自分の
+	* 書き換えを始める前に、進行中のコンパクションが終わるのを待つ。待っている間に
+	* I/O の失敗でコンパクションが中断した場合は、エンジンを続けて使える状態とは
+	* 限らないため、書き換えを失敗させる。
+	*/
+	async #waitForCompactionIdle() {
+		while (this.#engine.isCompacting()) {
+			const outcome = await this.#awaitCompactionOutcome();
+			if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		}
+		this.#ensureUsable();
+	}
+	/** 指定したセグメントを、指定したスキーマで 1 回書き直す */
+	async #rewriteSegments(tableId, paths, fields, defaults, lineage) {
+		await this.#waitForCompactionIdle();
+		if (!this.#engine.rewriteSegments(tableId, paths, fields, defaults, lineage)) return {
+			compacted: 0,
+			replaced: 0
+		};
+		const outcome = await this.#awaitCompactionOutcome();
 		if (outcome.kind === "compactionCompleted") return {
 			compacted: 1,
 			replaced: outcome.replaced,
 			path: outcome.path
 		};
-		if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		if (outcome.kind === "compactionFailed") throw new Error("compaction aborted: the input could not be compacted");
 		return {
 			compacted: 0,
 			replaced: 0
@@ -3252,25 +3518,18 @@ var EngineRunner = class EngineRunner {
 	}
 	/** 入力を残したまま、コンパクションを 1 回行う */
 	async #rewrite(tables, lineage, minSegments) {
-		this.#ensureUsable();
-		if (!this.#engine.isCompacting() && !this.#engine.rewrite(tables, lineage, minSegments)) return {
+		await this.#waitForCompactionIdle();
+		if (!this.#engine.rewrite(tables, lineage, minSegments)) return {
 			compacted: 0,
 			replaced: 0
 		};
-		const { promise, resolve, reject } = Promise.withResolvers();
-		this.#compactionWaiter = {
-			resolve,
-			reject
-		};
-		this.#schedule();
-		const outcome = await promise;
-		this.#ensureUsable();
+		const outcome = await this.#awaitCompactionOutcome();
 		if (outcome.kind === "compactionCompleted") return {
 			compacted: 1,
 			replaced: outcome.replaced,
 			path: outcome.path
 		};
-		if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		if (outcome.kind === "compactionFailed" && (tables !== void 0 || lineage !== void 0 || outcome.skipped === void 0)) throw new Error("compaction aborted: the input could not be compacted");
 		return {
 			compacted: 0,
 			replaced: 0
@@ -3634,8 +3893,8 @@ function jsonSchemaDefinitionPartsOf(columns, payload, shredded) {
 /**
 * テーブル種別とスキーマの照合に使う値。カラムの順序も定義の一部である
 *
-* partition spec は含めない。スキーマの不一致と partition spec の不一致を区別して
-* 判定するために使う。
+* partition spec は含めない。field ID は新規登録ではまだ決まっていないため、
+* 定義には含めず、カタログにあるときだけエンジンの ID と直接照合する。
 */
 function tableSchemaDefinitionPartsOf(request) {
 	return request.type === "createTable" ? {
@@ -3670,8 +3929,7 @@ function fieldsExtend(current, next) {
 *
 * `current` から `next` へ末尾へのカラム追加で広げるとき、NULL を許容しないカラムには
 * 既存の行を埋める既定値が要る。`current` の長さより後ろのカラムだけを対象にする。
-* 既定値があるかどうかは呼び出し側が決める。低レベル API は値そのものを、ワーカーは
-* メッセージに載った文字列を持つためである。
+* 既定値があるかどうかは呼び出し側が判定する。
 */
 function missingDefaultsOf(current, next, hasDefault) {
 	const missing = [];
@@ -3687,8 +3945,17 @@ const SIX_BITS = 63;
 const BYTE_MASK = 255;
 /** URL-safe base64 の 1 文字を、6 bit の値に対応させる表 */
 const VALUES = new Map(ALPHABET.split("").map((character, index) => [character, index]));
-/** 復号したバイト列を UTF-8 の文字列として読む。読めなければ undefined を返す */
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+/**
+* 復号したバイト列を UTF-8 の文字列として読む。読めなければ undefined を返す
+*
+* `ignoreBOM: true` を指定して、先頭の U+FEFF を除去しない。既定の `ignoreBOM: false` は
+* 先頭の U+FEFF を BOM とみなして落とすため、U+FEFF で始まる文字列を往復させると
+* 別の文字列になり、書き出した表現と一致しなくなる。U+FEFF も文字列の値の一部である。
+*/
+const UTF8_DECODER = new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
 /**
 * 文字列を URL-safe base64 (パディングなし) にする
 *
@@ -3751,8 +4018,12 @@ function decodeBase64Url(encoded) {
 *
 * partition spec を変えたテーブルでは、spec 1 以降のディレクトリ名の先頭に `v<specId>_` が
 * 付く (`v1_t3600000.s_YWJj`)。spec 0 は既存の保存パスとの互換性のために付けない。
+*
+* 書き直した出力は、連番の範囲に続けて置き換え元の連番の範囲を
+* `-r<置き換え元の最初>-<置き換え元の最後>` の形で記録する。ここではセグメントとして
+* 認識し、置き換え元の範囲は解釈しない。
 */
-const SEALED_SEGMENT_PATTERN = /^tables\/(?<table>[A-Za-z0-9_-]{1,64})\/p\/(?<partition>[^/]+)\/(?<first>[0-9]{6,20})(?:-(?<last>[0-9]{6,20}))?\.parquet$/u;
+const SEALED_SEGMENT_PATTERN = /^tables\/(?<table>[A-Za-z0-9_-]{1,64})\/p\/(?<partition>[^/]+)\/(?<first>[0-9]{6,20})(?:-(?<last>[0-9]{6,20}))?(?:-r[0-9]+-[0-9]+)*\.parquet$/u;
 /** コンポーネント 1 つの表現。複合キーのコンポーネントは、この形のどれかである */
 const COMPONENT_PATTERN = /^(?:t(?:0|[1-9][0-9]{0,19})|i64_[0-9a-f]{16}|s_[A-Za-z0-9_-]*|bucket_(?:0|[1-9][0-9]{0,9})|void|null)$/u;
 /** 単一フィールドの、各コンポーネントの表現 */
@@ -5177,6 +5448,7 @@ async function start(request, retention, encryption) {
 		timer,
 		clients,
 		tables: /* @__PURE__ */ new Map(),
+		compactionQueue: Promise.resolve(),
 		closed: false
 	};
 }
@@ -5272,7 +5544,7 @@ async function advanceClock(current, request) {
 }
 /** ストアを開く。エンジンが起動済みであれば、それを共有する */
 async function open(port, request) {
-	if (request.protocolVersion !== 19) throw new Error("incompatible store worker: reload the application with matching assets");
+	if (request.protocolVersion !== 22) throw new Error("incompatible store worker: reload the application with matching assets");
 	if (store?.clients.has(port) === true) throw new Error("store is already open in this tab");
 	const bytes = request.encryption;
 	let encryption;
@@ -5295,7 +5567,7 @@ async function open(port, request) {
 	watchClient(port, request.clientLock);
 	return {
 		kind: "opened",
-		protocolVersion: 19,
+		protocolVersion: 22,
 		startupExpiryCandidates: store.startupExpiryCandidates,
 		retention: store.retention
 	};
@@ -5308,19 +5580,63 @@ function openStore(port) {
 /** パーティションを省略したときの、既定の時間 transform */
 const DEFAULT_PARTITION = [{ transform: "hour" }];
 /**
-* 登録済みのスカラーカラムのテーブルと、登録しようとしている partition spec が
+* 登録済みのスカラーカラムのテーブルと、登録しようとしている partition spec の履歴が
 * 同じであることを確かめる
 *
-* スキーマの不一致とは区別できるよう、専用のエラーにする。スキーマの不一致と partition
-* spec の不一致が同時にある場合は、呼び出し側がスキーマの不一致を先に判定する。この
-* 関数は、スキーマの不一致が無いことを確かめた後で呼ばれる。スキーマが同じで定義だけが
-* 違う場合も、この関数で partition spec の不一致として拒否する。
+* 現在の spec だけでなく、spec の履歴全体と現在の spec ID を照合する。現在の spec が
+* 同じでも履歴が違うテーブルは、古いデータの spec ID を説明できないため、別の定義として
+* 拒否する。スキーマの不一致とは区別できるよう、専用のエラーにする。スキーマの不一致と
+* partition spec の不一致が同時にある場合は、呼び出し側がスキーマの不一致を先に判定する。
+* この関数は、スキーマの不一致が無いことを確かめた後で呼ばれる。
 *
 * JSON テーブルは partition spec を変更できず、登録し直すときも spec が同じであること
 * だけを確かめるため、この関数は使わない。
 */
-function ensureSamePartition(existing, partition, name) {
-	if (!isSamePartitionDefinition(existing.partition ?? DEFAULT_PARTITION, partition)) throw partitionSpecMismatch(name);
+function ensureSamePartitionHistory(existing, partitions, defaultSpecId, name) {
+	if (existing.defaultSpecId !== defaultSpecId || existing.partitions.length !== partitions.length) throw partitionSpecMismatch(name);
+	for (const [index, existingSpec] of existing.partitions.entries()) {
+		const requestedSpec = partitions[index];
+		if (requestedSpec === void 0 || !isSamePartitionDefinition(existingSpec, requestedSpec)) throw partitionSpecMismatch(name);
+	}
+}
+/**
+* 登録済みの履歴が、依頼の履歴の先頭と一致することを確かめる
+*
+* カタログの履歴が別のタブによって末尾へ伸びた場合、既存の履歴は依頼の履歴の先頭と
+* 一致し、現在の spec も変わらない。この場合は同じテーブルとして再利用し、登録の履歴
+* だけを新しいものへ更新する。既存の spec が変わった場合や履歴が縮んだ場合は拒否する。
+* エンジンの履歴はここでは変えない。現在の spec を変えずに履歴だけを足す操作を
+* エンジンは持たないため、履歴がずれた状態で spec を変えようとしたときは、上位の
+* ストアがエンジンの履歴との不一致として拒否する。
+*/
+function ensurePartitionHistoryExtends(existing, partitions, defaultSpecId, name) {
+	if (existing.defaultSpecId !== defaultSpecId || existing.partitions.length > partitions.length) throw partitionSpecMismatch(name);
+	for (const [index, existingSpec] of existing.partitions.entries()) {
+		const requestedSpec = partitions[index];
+		if (requestedSpec === void 0 || !isSamePartitionDefinition(existingSpec, requestedSpec)) throw partitionSpecMismatch(name);
+	}
+}
+/**
+* 登録の依頼から partition spec の履歴を組み立てる
+*
+* 履歴が省略された場合は、現在の spec だけの履歴として扱う。JSON テーブルは履歴を
+* 持たないため、現在の spec だけの履歴にする。現在の spec ID が履歴の範囲にあり、
+* 履歴の現在の spec が依頼の partition と一致することを確かめる。一致しない依頼で
+* エンジンの履歴を作ると、metadata.json の default-spec-id と食い違うためである。
+*/
+function requestedPartitionHistory(request, partition) {
+	if (request.type === "createJsonTable") return {
+		specs: [partition],
+		currentSpecId: 0
+	};
+	const specs = request.partitions ?? [partition];
+	const currentSpecId = request.defaultSpecId ?? specs.length - 1;
+	const current = specs[currentSpecId];
+	if (!Number.isSafeInteger(currentSpecId) || current === void 0 || !isSamePartitionDefinition(current, partition)) throw new RangeError(`invalid partition spec history: table=${request.name}, defaultSpecId=${String(request.defaultSpecId)}, specs=${specs.length}`);
+	return {
+		specs,
+		currentSpecId
+	};
 }
 /** 登録済みのテーブルと、受け取った partition spec が違うことを伝えるエラーを作る */
 function partitionSpecMismatch(name) {
@@ -5335,7 +5651,7 @@ function tableKindMismatch(name) {
 	return new TableKindMismatchRequestError(`table kind does not match the engine: table=${name}`);
 }
 /**
-* テーブルを作る。同じ定義で作成済みであれば、何もしない
+* テーブルを作る。同じ定義で、かつ fieldIds が共有エンジンの既存の ID と互換であれば何もしない
 *
 * 複数のタブが同じテーブルを使うためである。違う定義で作成済みの場合は、テーブル種別の
 * 衝突、partition spec の不一致、スキーマの不一致を区別して拒否する。末尾へのカラム
@@ -5346,56 +5662,71 @@ function tableKindMismatch(name) {
 * スキーマの不一致と partition spec の不一致が同時にある場合は、スキーマの不一致を先に
 * 返す。スキーマはテーブルの同一性を決める基本の定義であり、カタログとの照合もスキーマを
 * 先に行うため、エンジンの登録との照合でも順序をそろえる。どちらの不一致でも、エンジンは
-* 変更しない。
+* 変更しない。定義が同じでも fieldIds が共有エンジンの現在の ID と互換でなければ、
+* スキーマの不一致として拒否する。
 */
 function createTable(current, request) {
 	const definition = tableDefinitionOf(request);
 	const schemaDefinition = tableSchemaDefinitionOf(request);
 	const partition = request.partition ?? DEFAULT_PARTITION;
+	const history = requestedPartitionHistory(request, partition);
 	const existing = current.tables.get(request.name);
+	const { fieldIds } = request;
 	if (existing !== void 0) {
-		if (existing.definition === definition) return false;
-		const schemaChanged = existing.schemaDefinition !== schemaDefinition;
+		if (existing.type !== request.type) throw tableKindMismatch(request.name);
+		if (fieldIds !== void 0 && !compatibleFieldIds(current.runner.fieldIdsOf(request.name), fieldIds)) throw schemaMismatch(request.name);
 		switch (request.type) {
-			case "createTable":
+			case "createTable": {
 				if (existing.type !== "createTable") throw tableKindMismatch(request.name);
-				if (schemaChanged) {
-					if (!fieldsExtend(existing.fields, request.fields)) throw schemaMismatch(request.name);
-					const missing = missingDefaultsOf(existing.fields, request.fields, (column) => request.defaults !== void 0 && hasDefaultValue(request.defaults, column));
-					if (missing.length > 0) throw schemaMismatch(request.name, missing);
+				if (existing.schemaDefinition === schemaDefinition) {
+					ensurePartitionHistoryExtends(existing, history.specs, history.currentSpecId, request.name);
+					if (existing.definition !== definition) throw partitionSpecMismatch(request.name);
+					current.tables.set(request.name, {
+						...existing,
+						partition,
+						partitions: history.specs,
+						defaultSpecId: history.currentSpecId
+					});
+					return false;
 				}
-				ensureSamePartition(existing, partition, request.name);
-				current.runner.alterTable(request.name, request.fields);
+				if (!fieldsExtend(existing.fields, request.fields)) throw schemaMismatch(request.name);
+				const missing = missingDefaultsOf(existing.fields, request.fields, (column) => request.defaults !== void 0 && hasDefaultValue(request.defaults, column));
+				if (missing.length > 0) throw schemaMismatch(request.name, missing);
+				ensureSamePartitionHistory(existing, history.specs, history.currentSpecId, request.name);
+				current.runner.alterTable(request.name, fieldIds === void 0 ? request.fields : registrationFieldsOf(request.fields, fieldIds));
 				current.tables.set(request.name, {
 					type: "createTable",
 					definition,
 					schemaDefinition,
 					fields: request.fields,
-					partition
+					extensionDefaults: mergeDefaults(existing.extensionDefaults ?? {}, request.defaults ?? {}),
+					partition,
+					partitions: history.specs,
+					defaultSpecId: history.currentSpecId
 				});
 				return true;
+			}
 			case "createJsonTable":
-				if (existing.type !== "createJsonTable") throw tableKindMismatch(request.name);
-				if (schemaChanged) throw schemaMismatch(request.name);
+				if (existing.definition === definition) return false;
+				if (existing.schemaDefinition !== schemaDefinition) throw schemaMismatch(request.name);
 				throw partitionSpecMismatch(request.name);
 		}
 	}
 	if (request.type === "createTable") {
-		const { partitions } = request;
-		if (partitions === void 0) current.runner.createTable(request.name, request.fields, partition);
-		else {
-			const defaultSpecId = request.defaultSpecId ?? partitions.length - 1;
-			current.runner.createTableWithHistory(request.name, request.fields, partitions, defaultSpecId);
-		}
+		const fields = fieldIds === void 0 ? request.fields : registrationFieldsOf(request.fields, fieldIds);
+		if (request.partitions === void 0) current.runner.createTable(request.name, fields, partition, fieldIds?.partitionColumnId);
+		else current.runner.createTableWithHistory(request.name, fields, request.partitions, history.currentSpecId, fieldIds?.partitionColumnId);
 		current.tables.set(request.name, {
 			type: "createTable",
 			definition,
 			schemaDefinition,
 			fields: request.fields,
-			partition
+			partition,
+			partitions: history.specs,
+			defaultSpecId: history.currentSpecId
 		});
 	} else {
-		current.runner.createJsonTable(request.name, request.columns, request.payload, request.shredded, partition);
+		current.runner.createJsonTable(request.name, request.columns, request.payload, request.shredded, partition, fieldIds?.fields.map((field) => field.id), fieldIds?.partitionColumnId);
 		current.tables.set(request.name, {
 			type: "createJsonTable",
 			definition,
@@ -5415,19 +5746,45 @@ function alterPartition(current, request) {
 	const existing = current.tables.get(request.name);
 	if (existing === void 0) throw new RangeError(`unknown table: name=${request.name}`);
 	const specId = current.runner.alterPartition(request.name, request.partition);
-	if (existing.type === "createTable") current.tables.set(request.name, {
-		type: "createTable",
-		definition: tableDefinitionOf({
-			type: "createTable",
-			name: request.name,
-			fields: existing.fields,
-			partition: request.partition
-		}),
-		schemaDefinition: existing.schemaDefinition,
-		fields: existing.fields,
-		partition: request.partition
-	});
+	if (existing.type === "createTable") {
+		const history = current.runner.partitionSpecs(request.name);
+		if (history.currentSpecId !== specId) throw new Error(`partition spec history changed unexpectedly: table=${request.name}, expected=${specId}, actual=${history.currentSpecId}`);
+		current.tables.set(request.name, {
+			...existing,
+			definition: tableDefinitionOf({
+				type: "createTable",
+				name: request.name,
+				fields: existing.fields,
+				partition: request.partition
+			}),
+			partition: request.partition,
+			partitions: history.specs,
+			defaultSpecId: history.currentSpecId
+		});
+	}
 	return specId;
+}
+/**
+* 手動のコンパクションと書き換えを、依頼された順に 1 つずつ実行する
+*
+* エンジンは進行中のコンパクションの完了を待つ処理を共有するため、別の依頼が進行中に
+* 来ると、その依頼の結果を自分の結果として受け取ることがある。共有しているワーカーでは
+* 別のタブからも依頼が来るため、ワーカーで直列化し、それぞれの依頼が自分の結果だけを
+* 受け取るようにする。
+*/
+async function serializeCompaction(current, operation) {
+	const previous = current.compactionQueue;
+	const { promise: release, resolve } = Promise.withResolvers();
+	current.compactionQueue = (async () => {
+		await previous;
+		await release;
+	})();
+	await previous;
+	try {
+		return await operation();
+	} finally {
+		resolve();
+	}
 }
 /**
 * テーブルの partition spec の履歴と、現在の spec ID を返す
@@ -5515,9 +5872,13 @@ function handle(port, request) {
 		case "createTable":
 		case "createJsonTable": {
 			const current = openStore(port);
+			const extended = createTable(current, request);
+			const registered = current.tables.get(request.name);
 			return {
-				kind: "done",
-				extended: createTable(current, request),
+				kind: "registered",
+				fieldIds: current.runner.fieldIdsOf(request.name),
+				extended,
+				extensionDefaults: registered?.type === "createTable" ? registered.extensionDefaults : void 0,
 				startupExpiryCandidates: current.runner.startupExpiryCandidates()
 			};
 		}
@@ -5726,24 +6087,30 @@ async function dispatch(port, request) {
 				});
 				break;
 			}
-			case "compact":
+			case "compact": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.compact()
+					result: await serializeCompaction(current, () => current.runner.compact())
 				}));
 				break;
-			case "rewrite":
+			}
+			case "rewrite": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.rewrite(request.tables, request.lineage, request.minSegments)
+					result: await serializeCompaction(current, () => current.runner.rewrite(request.tables, request.lineage, request.minSegments))
 				}));
 				break;
-			case "rewriteSegments":
+			}
+			case "rewriteSegments": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.rewriteSegments(request.table, request.paths, request.fields, request.defaults, request.lineage)
+					result: await serializeCompaction(current, () => current.runner.rewriteSegments(request.table, request.paths, request.fields, request.defaults, request.lineage))
 				}));
 				break;
+			}
 			case "alterPartition":
 				reply(port, request.id, () => ({
 					kind: "alteredPartition",
@@ -5782,6 +6149,18 @@ async function dispatch(port, request) {
 				break;
 			case "getFile":
 				reply(port, request.id, () => getFile(port, request));
+				break;
+			case "inspectTable":
+				reply(port, request.id, () => {
+					const current = openStore(port);
+					const table = current.tables.get(request.name);
+					return {
+						kind: "inspectedTable",
+						tableType: table?.type,
+						extensionDefaults: table?.type === "createTable" ? table.extensionDefaults : void 0,
+						fieldIds: table === void 0 ? void 0 : current.runner.fieldIdsOf(request.name)
+					};
+				});
 				break;
 			case "open":
 			case "createTable":
