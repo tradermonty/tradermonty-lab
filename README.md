@@ -7,7 +7,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - Storage engine: [Ake](https://github.com/shiguredo/ake) by Shiguredo (browser Iceberg storage on OPFS; falls back to IndexedDB)
   - `ake/` is Ake 2026.1.0-canary.8 from npm, with `index-classic.js` patched to start `worker-classic.js` (classic SharedWorker) or `worker-dedicated.js` (iOS). Data lives in OPFS directory `cts-lab-v2`; every table is split by a value column (identity partition), because Ake (canary.7 and later) always deletes time-partitioned data 30 days after it was written.
   - `ake-legacy/` is the old canary.6 copy, used only once per browser to copy the old store (`cts-lab`, old file layout the new Ake cannot open) into the new one. The old store is left untouched.
-  - `package.json` declares `@shiguredo/ake` 2026.1.0-canary.6 so GitHub's dependency graph sees it. The app itself loads the copy in `ake/` (some files patched for the iPad dedicated-worker mode); no build step or `npm install` is needed to run it.
+  - `package.json` declares `@shiguredo/ake` 2026.1.0-canary.8 so GitHub's dependency graph sees it. The app itself loads the copy in `ake/` (some files patched for the iPad dedicated-worker mode); no build step or `npm install` is needed to run it.
 - Methods: [Claude Trading Skills](https://github.com/tradermonty/claude-trading-skills)
 
 - `index.html`, `app.js` — page and engine
@@ -18,7 +18,7 @@ strategy cards, a dividend-aware portfolio backtest and a Playground of data-fre
 - `data/` — strategy cards, idea notebook, breadth CSV, `cts-skills.json` (strategy-design notes condensed from Claude Trading Skills, used by My cards); no price data is bundled
 - `ake/` — self-hosted build of [@shiguredo/ake](https://github.com/shiguredo/ake) 2026.1.0-canary.8 from npm (see `ake/LICENSE.txt`); `ake-legacy/` holds canary.6 for the one-time migration
 - `tests/regression.py` — engine regression checks on the synthetic SAMPLE series
-- `tests/migration.py` — Ake canary.6 → canary.7 store migration: transient OPFS failure, partial copy, two tabs at once, no double writes
+- `tests/migration.py` — Ake canary.6 → canary.8 store migration: transient OPFS failure, partial copy, two tabs at once, no double writes
 - `tests/alloc_test.js` — TM-001 acceptance cases with hand-computed expectations (Node, no browser)
 - `tests/alloc_reference.py` — compares `alloc.js` with a separate Python implementation of the TM-001 spec on random synthetic data
 - `tests/tm_ui.py` — screen checks for the TM-001 card and its Portfolio mode with synthetic data
