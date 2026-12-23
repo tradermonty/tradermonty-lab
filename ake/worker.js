@@ -1,6 +1,188 @@
+// src/encryption/aes_gcm.ts
+const IV_BYTES = 12;
+/** 呼び出し側が保持する生の鍵を、取り出せない鍵に変換する。入力のビューは保持しない */
+function importEncryptionKey(bytes) {
+	if (!(bytes instanceof Uint8Array)) throw new TypeError(`encryption must be a Uint8Array: actual=${typeof bytes}`);
+	if (bytes.byteLength !== 32) throw new RangeError(`encryption must be a 32-byte key: actual=${bytes.byteLength}`);
+	const copy = new Uint8Array(bytes);
+	try {
+		return crypto.subtle.importKey("raw", copy, "AES-GCM", false, ["encrypt", "decrypt"]);
+	} finally {
+		copy.fill(0);
+	}
+}
+/** 直接ワーカーへメッセージを送った場合も、保存後に復号できない鍵を受け付けない */
+function validateEncryptionKey(key) {
+	if (!(key instanceof CryptoKey) || key.type !== "secret" || key.extractable || key.algorithm.name !== "AES-GCM" || !("length" in key.algorithm) || key.algorithm.length !== 256 || !key.usages.includes("encrypt") || !key.usages.includes("decrypt")) throw new TypeError("invalid store encryption key: expected a non-extractable AES-GCM 256-bit key for encrypt and decrypt");
+}
+/** 暗号化のたびに新しい IV を作る。呼び出し側で長さなどを付けてから一度に結合する */
+async function encrypt(key, additionalData, plain) {
+	const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+	const encrypted = await crypto.subtle.encrypt({
+		name: "AES-GCM",
+		iv,
+		additionalData,
+		tagLength: 128
+	}, key, plain);
+	return [iv, new Uint8Array(encrypted)];
+}
+/** 追加認証データを含めた認証に成功したときだけ平文を返す */
+async function decrypt(key, additionalData, sealed) {
+	const iv = sealed.subarray(0, IV_BYTES);
+	const plain = await crypto.subtle.decrypt({
+		name: "AES-GCM",
+		iv,
+		additionalData,
+		tagLength: 128
+	}, key, sealed.subarray(IV_BYTES));
+	return new Uint8Array(plain);
+}
+// src/encryption/errors.ts
+/**
+* 鍵が合わない、鍵が無い、検証値が壊れている、または暗号化を後付けしようとした
+*
+* 認証付き暗号では、鍵の不一致と暗号文の破損を区別できない。どちらもこのエラーになる。
+*/
+var StoreEncryptionError = class extends Error {
+	constructor(message, options) {
+		super(message, options);
+		this.name = "StoreEncryptionError";
+	}
+};
+// src/partition.ts
+/** 時間 transform の名前 */
+const TIME_TRANSFORMS = [
+	"hour",
+	"day",
+	"month"
+];
+/** transform のパラメータ (N) の上限 */
+const MAX_TRANSFORM_PARAMETER = 0x7fffffff;
+/** パーティションのフィールドの最大の数。Rust 側の `MAX_PARTITION_FIELDS` と同じ値である */
+const MAX_PARTITION_FIELDS$1 = 32;
+/** transform の名前から、パラメータを取り出すための正規表現 */
+const TRANSFORM_PARAMETER_PATTERN = /^(?<transform>bucket)\[(?<parameter>[^[\]]+)\]$/u;
+/**
+* パーティションの指定を正規化する
+*
+* 省略した場合は受け付けた時刻の 1 時間ごとのパーティションになる。文字列は transform の
+* 省略形として扱う。配列の場合は、並び順のまま複数フィールドの指定になる。
+*/
+function normalizePartition(partition) {
+	if (partition === void 0) return [{ transform: "hour" }];
+	const inputs = typeof partition === "string" || !Array.isArray(partition) ? [partition] : partition;
+	if (inputs.length === 0) throw new RangeError("a partition spec requires at least one field");
+	if (inputs.length > MAX_PARTITION_FIELDS$1) throw new RangeError(`a partition spec has too many fields: count=${inputs.length}`);
+	return inputs.map((input) => normalizePartitionField(input));
+}
+/** パーティションの指定 1 つを正規化する */
+function normalizePartitionField(input) {
+	const definition = typeof input === "string" ? { transform: input } : input;
+	if (!isPartitionTransform(definition.transform)) throw new RangeError(`unknown partition transform: transform=${String(definition.transform)}`);
+	if (definition.column === void 0) return { transform: definition.transform };
+	return {
+		column: definition.column,
+		transform: definition.transform
+	};
+}
+/** 文字列を transform として解釈する。未知の名前の場合は undefined を返す */
+function partitionTransformOf(value) {
+	return isPartitionTransform(value) ? value : void 0;
+}
+/** 値が transform の名前かどうかを返す */
+function isPartitionTransform(value) {
+	if (typeof value !== "string") return false;
+	if (value === "identity" || value === "void") return true;
+	if (TIME_TRANSFORMS.some((transform) => transform === value)) return true;
+	const match = TRANSFORM_PARAMETER_PATTERN.exec(value);
+	if (match === null) return false;
+	return isTransformParameter(match.groups?.["parameter"]);
+}
+/**
+* transform のパラメータとして正しい文字列かどうかを返す
+*
+* 先頭に 0 を付けない 10 進表記であり、1 以上 32 bit の符号付き整数の最大値以下だけを
+* 受け付ける。Rust 側の `PartitionTransform::from_name` と同じ規則である。
+*/
+function isTransformParameter(parameter) {
+	if (parameter === void 0 || parameter === "") return false;
+	if (!/^[0-9]+$/u.test(parameter) || parameter.length > 1 && parameter.startsWith("0")) return false;
+	const value = Number(parameter);
+	return Number.isSafeInteger(value) && value > 0 && value <= MAX_TRANSFORM_PARAMETER;
+}
+/** 2 つのパーティションの指定が同じかどうかを返す */
+function isSamePartitionDefinition(left, right) {
+	return left.length === right.length && left.every((field, index) => field.transform === right[index]?.transform && field.column === right[index]?.column);
+}
 // src/schema.ts
+/** テーブルのカラムに割り当てられる Iceberg の field ID かを確かめる */
+function isValidFieldId(value) {
+	return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_FIELD_ID;
+}
+/**
+* 公開済みと未公開のスキーマで、両方にあるカラムの ID が一致するかを確かめる
+*
+* どちらが新しくても、末尾追加なら共通部分と合成カラムの ID は変わらない。
+*/
+function compatibleFieldIds(left, right) {
+	return left.partitionColumnId === right.partitionColumnId && left.fields.every((field, index) => {
+		const other = right.fields[index];
+		return other === void 0 || field.name === other.name && field.id === other.id;
+	});
+}
+/** 登録時だけ、保存した定義の後ろに未採番のカラムを追加できる */
+function registrationFieldsOf(fields, ids) {
+	const count = ids.fields.length;
+	return [...resolvedFieldsOf(fields.slice(0, count), ids), ...fields.slice(count)];
+}
+/** 登録後は全カラムの ID を必須にし、列数、順序、名前と明示された ID を照合する */
+function resolvedFieldsOf(fields, ids) {
+	if (ids.fields.length !== fields.length) throw new RangeError(`field id count does not match schema: expected=${ids.fields.length}, actual=${fields.length}`);
+	return fields.map((field, index) => {
+		const stored = ids.fields[index];
+		if (stored?.name !== field.name) throw new RangeError(`column name mismatch: index=${index}, expected=${stored?.name}, actual=${field.name}`);
+		if (field.id !== void 0 && stored.id !== field.id) throw new RangeError(`field id does not match column: name=${field.name}, expected=${stored.id}, actual=${field.id}`);
+		return {
+			...field,
+			id: stored.id
+		};
+	});
+}
 /** テーブル名・ディレクトリ名として使える名前の形式 */
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
+/**
+* プロトタイプを持たない、既定値の対応を作る
+*
+* `__proto__`、`toString`、`constructor` と同名のカラムを既定値として持てるようにする。
+* 通常のオブジェクトでは `__proto__` への代入がプロトタイプの変更として扱われ、
+* `toString` などの継承したプロパティが既定値として見えてしまう。
+*/
+function defaultsRecord() {
+	return Object.create(null);
+}
+/**
+* 既定値の対応に、指定したカラムの既定値があるかどうかを返す
+*
+* 既定値の対応はプロトタイプを持たないオブジェクトで作るが、ワーカーを経由した値や
+* 呼び出し側が渡した値は、プロトタイプを持つ通常のオブジェクトであることがある。
+* `toString` や `constructor` などの継承したプロパティを既定値と取り違えないよう、
+* 自身のプロパティだけを見る。
+*/
+function hasDefaultValue(defaults, name) {
+	return Object.hasOwn(defaults, name) && defaults[name] !== void 0;
+}
+/**
+* 既定値の対応を 1 つにまとめる
+*
+* `override` の値が `base` の値より優先する。`base` と `override` のどちらも、
+* すべてのカラム名を自身のプロパティとして持つ必要はない。
+*/
+function mergeDefaults(base, override) {
+	const values = defaultsRecord();
+	for (const source of [base, override]) for (const [name, value] of Object.entries(source)) values[name] = value;
+	return values;
+}
+const MAX_FIELD_ID = 0x7fffff37;
 /**
 * テーブル名・ディレクトリ名として使える名前かどうかを検証する
 *
@@ -10,23 +192,35 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
 function validateName(kind, name) {
 	if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new RangeError(`invalid ${kind}: expected 1 to 64 characters of [A-Za-z0-9_-], actual=${JSON.stringify(name)}`);
 }
-/** 保持期間を検証し、指定順序に依存しない設定を返す */
-function normalizeRetention(retention, partitionMs) {
-	if (!Number.isSafeInteger(partitionMs) || partitionMs <= 0) throw new RangeError(`invalid partitionMs: expected a positive safe integer, actual=${partitionMs}`);
+// src/retention.ts
+/** 保持期間として正しい、正の安全な整数かどうかを確かめる */
+function validateAge(age, location) {
+	if (!Number.isSafeInteger(age) || age < 1) throw new RangeError(`invalid ${location}: expected a positive safe integer, actual=${age}`);
+}
+/**
+* 保持期間を検証し、指定順序に依存しない設定を返す
+*
+* ここでは値の範囲と、テーブルごとの値がストア全体の値以下であることだけを検証する。
+* 保持期間がテーブルの時間 transform のウィンドウの幅以上であることは、テーブルの時間単位が
+* 分かるテーブルの登録と復旧のときに検証する。ストア全体の設定だけでは、時間の単位を
+* 決められないためである。低レベルの `Store` は、リテンションを渡してエンジンを起動する
+* ときにエンジンが検証する。高レベルの Iceberg のストアは、エンジンのリテンションを無効に
+* して起動するため、`openTable()`、`openJsonTable()`、`alterPartition()` の登録前と変更前に
+* 自分で検証する。
+*/
+function normalizeRetention(retention) {
 	if (retention === void 0 || retention === false) return;
 	if (retention === null || typeof retention !== "object" || Array.isArray(retention)) throw new TypeError("invalid retention: expected an object with maxAgeMs or tableMaxAgeMs");
-	for (const key of Object.keys(retention)) if (key !== "maxAgeMs" && key !== "tableMaxAgeMs") throw new TypeError(`unknown retention option: name=${key}`);
-	function validateAge(age, location) {
-		if (!Number.isSafeInteger(age) || age < partitionMs) throw new RangeError(`invalid ${location}: expected a safe integer of at least ${partitionMs}, actual=${age}`);
-	}
+	for (const key of Object.keys(retention)) if (key !== "maxAgeMs" && key !== "tableMaxAgeMs") throw new TypeError(`unknown option: retention.${key}`);
 	const { maxAgeMs, tableMaxAgeMs } = retention;
-	if (maxAgeMs !== void 0) validateAge(maxAgeMs, "retention maxAgeMs");
-	if (tableMaxAgeMs !== void 0 && (tableMaxAgeMs === null || typeof tableMaxAgeMs !== "object" || Array.isArray(tableMaxAgeMs))) throw new TypeError("invalid tableMaxAgeMs: expected a record of table names and ages");
+	if (maxAgeMs !== void 0) validateAge(maxAgeMs, "retention.maxAgeMs");
+	if (tableMaxAgeMs !== void 0 && (tableMaxAgeMs === null || typeof tableMaxAgeMs !== "object" || Array.isArray(tableMaxAgeMs))) throw new TypeError("invalid retention.tableMaxAgeMs: expected a record of table names and ages");
 	const entries = Object.entries(tableMaxAgeMs ?? {});
 	for (const [name, age] of entries) {
 		validateName("table", name);
-		validateAge(age, `table retention maxAgeMs for ${name}`);
-		if (maxAgeMs !== void 0 && age > maxAgeMs) throw new RangeError(`invalid table retention maxAgeMs: table=${name}, expected at most ${maxAgeMs}, actual=${age}`);
+		const location = `retention.tableMaxAgeMs.${name}`;
+		validateAge(age, location);
+		if (maxAgeMs !== void 0 && age > maxAgeMs) throw new RangeError(`invalid ${location}: expected at most retention.maxAgeMs (${maxAgeMs}), actual=${age}`);
 	}
 	if (entries.length === 0) return maxAgeMs === void 0 ? void 0 : { maxAgeMs };
 	const tables = Object.fromEntries(entries.toSorted(([left], [right]) => left < right ? -1 : 1));
@@ -226,7 +420,32 @@ var Engine = class {
 		}
 	}
 	/**
+	* テーブルの partition spec を変更し、履歴に同じ spec が無ければ末尾へ追加し、
+	* あればその spec へ切り替えて、現在の spec の ID を返す。
+	*
+	* `partition` は `{"column": "<カラム名>", "transform": "identity"}` や
+	* `{"transform": "hour"}` の形の JSON、またはその配列である。開いているセグメントは
+	* 確定し、以降の行の追加は新しい spec で書く。
+	* @param {number} table
+	* @param {string} partition
+	* @returns {number}
+	*/
+	alterPartition(table, partition) {
+		const val2 = +table;
+		const ptr0 = passStringToWasm0(partition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+		const len0 = WASM_VECTOR_LEN;
+		const ret = wasm.engine_alterPartition(this.__wbg_ptr, val2, ptr0, len0);
+		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
+		return ret[0] >>> 0;
+	}
+	/**
 	* 組み立てたスキーマで、テーブルのスキーマを末尾に広げる。
+	*
+	* 既存のカラムの field ID は省略しても引き継ぐ。追加するカラムは左から順に、
+	* パーティション用カラムを含むそれまでの最大 ID を超える ID を指定するか、省略して
+	* 最大 ID の次を割り当てる。既存のカラムを削除するか、名前、型、NULL の許容、並び、
+	* または ID を変更する場合は [`JsError`] を返す。未登録のテーブルを指定した場合、
+	* 追加する ID が不正な場合、または採番できる ID がない場合も同様である。
 	*
 	* 成功しても失敗しても、組み立て中のスキーマは空になる。
 	* @param {number} table
@@ -439,38 +658,128 @@ var Engine = class {
 	* テーブルのカラムは、型付きのカラムが追加した順に並び、最後に VARIANT のカラムが並ぶ。
 	* VARIANT のカラムの名前は `payload` で指定する。
 	*
+	* `field_ids` には型付きのカラムの Iceberg の field ID を追加順に並べ、最後に `payload` の
+	* ID を 1 つ加える。パーティション用カラム `_ake_partition_start` の ID は配列に含めず、
+	* `partition_column_id` で指定する。`field_ids` を省略すると型付きのカラムと `payload` に、
+	* `partition_column_id` を省略するとパーティション用カラムに [`Engine::create_table`] と同じ
+	* 規則で ID を割り当てる。
+	*
+	* `partition` は `{"transform": "hour"}` の形の JSON であり、省略した場合は受け付けた
+	* 時刻の 1 時間ごとのパーティションになる。VARIANT の `payload` は、値 transform のソースに
+	* 指定できない。
+	*
+	* `field_ids` の長さが列数と一致しない場合、`partition_column_id` を含む ID が 1 以上
+	* [`ake::iceberg::schema::MAX_FIELD_ID`] 以下でない場合、重複する場合、または採番できる
+	* ID がない場合は [`JsError`] を返す。対応やパーティションが不正な場合、テーブルの
+	* 登録に失敗した場合も [`JsError`] を返す。
+	*
 	* 成功しても失敗しても、組み立て中の対応は空になる。
 	* @param {string} name
 	* @param {string} payload
+	* @param {string | null} [partition]
+	* @param {Int32Array | number[] | null} [field_ids]
+	* @param {number | null} [partition_column_id]
 	* @returns {number}
 	*/
-	createJsonTable(name, payload) {
-		let ptr0, len0, ptr1, len1;
+	createJsonTable(name, payload, partition, field_ids, partition_column_id) {
+		const val5 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
+		let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
 		try {
 			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 			len0 = WASM_VECTOR_LEN;
 			ptr1 = passStringToWasm0(payload, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			len1 = WASM_VECTOR_LEN;
+			ptr2 = isLikeNone(partition) ? 0 : passStringToWasm0(partition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			len2 = WASM_VECTOR_LEN;
+			ptr3 = isLikeNone(field_ids) ? 0 : passArray32ToWasm0(field_ids, wasm.__wbindgen_malloc);
+			len3 = WASM_VECTOR_LEN;
+		} catch (e) {
+			if (ptr3) wasm.__wbindgen_free(ptr3, len3 * 4, 4);
+			if (ptr2) wasm.__wbindgen_free(ptr2, len2 * 1, 1);
+			if (ptr1) wasm.__wbindgen_free(ptr1, len1 * 1, 1);
+			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
+			throw e;
+		}
+		const ret = wasm.engine_createJsonTable(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
+		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
+		return ret[0] >>> 0;
+	}
+	/**
+	* 組み立てたスキーマで、partition spec の履歴を持つテーブルを作り、その ID を返す。
+	*
+	* `partition_specs` は spec ID の昇順に並ぶ spec の指定の配列である。各 spec は、
+	* 1 つ以上のフィールドの指定を並べた配列である。`default_spec_id` は、新しい書き込みに
+	* 使う spec の ID であり、履歴の添字である。既存のストアを開き直すときに、カタログに
+	* 記録した履歴を渡す。
+	*
+	* `partition_column_id` にはカタログに記録した `_ake_partition_start` の field ID を渡す。
+	* 省略した場合はユーザーカラムの最大 ID の次を割り当てる。ID の範囲、重複、採番に関する
+	* 制約と [`JsError`] を返す条件は [`Engine::create_table`] と同じである。履歴が不正な場合や
+	* `default_spec_id` が履歴にない場合も [`JsError`] を返す。
+	*
+	* 成功しても失敗しても、組み立て中のスキーマは空になる。
+	* @param {string} name
+	* @param {string} partition_specs
+	* @param {number} default_spec_id
+	* @param {number | null} [partition_column_id]
+	* @returns {number}
+	*/
+	createTableWithHistory(name, partition_specs, default_spec_id, partition_column_id) {
+		const val3 = +default_spec_id;
+		const val4 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
+		let ptr0, len0, ptr1, len1;
+		try {
+			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			len0 = WASM_VECTOR_LEN;
+			ptr1 = passStringToWasm0(partition_specs, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 			len1 = WASM_VECTOR_LEN;
 		} catch (e) {
 			if (ptr1) wasm.__wbindgen_free(ptr1, len1 * 1, 1);
 			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
 			throw e;
 		}
-		const ret = wasm.engine_createJsonTable(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+		const ret = wasm.engine_createTableWithHistory(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] >>> 0;
 	}
 	/**
 	* 組み立てたスキーマでテーブルを作り、その ID を返す。
 	*
+	* `partition` は `{"column": "<カラム名>", "transform": "identity"}` や
+	* `{"transform": "hour"}` の形の JSON、またはその配列である。配列の場合は、並び順のまま
+	* 複数フィールドのパーティションになる。省略した場合は、受け付けた時刻の 1 時間ごとの
+	* パーティションになる。値 transform (`identity`、`bucket[N]`、`void`) の
+	* カラムは Int64 でなければならない (identity transform だけは String も受け付ける)。
+	*
+	* `partition_column_id` はパーティション用カラム `_ake_partition_start` の Iceberg の
+	* field ID であり、partition spec の field ID とは異なる。明示した ID の最大値の次から、
+	* すべて省略した場合は 1 から、未指定のユーザーカラムに順に割り当てる。
+	* `partition_column_id` を省略した場合は最後に割り当てる。
+	*
+	* パーティション用カラムを含めて、ID は 1 以上 [`ake::iceberg::schema::MAX_FIELD_ID`] 以下で
+	* 重複してはならない。この条件を満たさない場合や採番できる ID がない場合は [`JsError`] を
+	* 返す。スキーマやパーティションが不正な場合、テーブルの登録に失敗した場合も同様である。
+	*
 	* 成功しても失敗しても、組み立て中のスキーマは空になる。
 	* @param {string} name
+	* @param {string | null} [partition]
+	* @param {number | null} [partition_column_id]
 	* @returns {number}
 	*/
-	createTable(name) {
-		const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-		const len0 = WASM_VECTOR_LEN;
-		const ret = wasm.engine_createTable(this.__wbg_ptr, ptr0, len0);
+	createTable(name, partition, partition_column_id) {
+		const val3 = +(isLikeNone(partition_column_id) ? Number.MAX_SAFE_INTEGER : partition_column_id >> 0);
+		let ptr0, len0, ptr1, len1;
+		try {
+			ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			len0 = WASM_VECTOR_LEN;
+			ptr1 = isLikeNone(partition) ? 0 : passStringToWasm0(partition, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			len1 = WASM_VECTOR_LEN;
+		} catch (e) {
+			if (ptr1) wasm.__wbindgen_free(ptr1, len1 * 1, 1);
+			if (ptr0) wasm.__wbindgen_free(ptr0, len0 * 1, 1);
+			throw e;
+		}
+		const ret = wasm.engine_createTable(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] >>> 0;
 	}
@@ -631,7 +940,8 @@ var Engine = class {
 	*
 	* 数値の設定は JavaScript の number (f64) で受け取る。サイズと個数の設定は、範囲外の
 	* 値を表現できる範囲へ丸める。負の値と NaN は 0 になる。実時刻と単調時計の値は
-	* 0 以上 2^53 - 1 以下とする。パーティションの幅と保持期間には、この範囲内の正の整数を使う。
+	* 0 以上 2^53 - 1 以下とする。保持期間には、この範囲内の正の整数を使う。パーティション
+	* の幅はテーブルの partition spec の時間 transform から決まるため、ここでは指定しない。
 	*
 	* - `row_group_target_bytes`: ローグループを出力する目安のサイズ (バイト)
 	* - `row_group_interval_ms`: ローグループを出力する間隔 (ミリ秒)
@@ -642,7 +952,6 @@ var Engine = class {
 	*   0 の場合は自動では始めない
 	* - `compression`: ページの圧縮方式
 	* - `statistics`: ローグループ単位のカラム統計情報を生成するかどうか
-	* - `partition_ms`: パーティションの幅を表す正の整数。単位はミリ秒
 	* - `initial_wall_ms`: 起動時の実時刻。単位はエポックミリ秒
 	* - `initial_monotonic_ms`: 実時刻と同じ時点の単調時刻。単位はミリ秒
 	* - `retention_table_names` / `retention_table_ages`: テーブル名と保持期間の対応
@@ -658,7 +967,6 @@ var Engine = class {
 	* @param {number} compaction_min_segments
 	* @param {CompressionCodec} compression
 	* @param {boolean} statistics
-	* @param {number} partition_ms
 	* @param {number} initial_wall_ms
 	* @param {number} initial_monotonic_ms
 	* @param {string[]} retention_table_names
@@ -666,7 +974,7 @@ var Engine = class {
 	* @param {number | null | undefined} retention_max_age_ms
 	* @param {boolean} keep_superseded_segments
 	*/
-	constructor(row_group_target_bytes, row_group_interval_ms, segment_max_bytes, segment_interval_ms, max_pending_io_bytes, compaction_min_segments, compression, statistics, partition_ms, initial_wall_ms, initial_monotonic_ms, retention_table_names, retention_table_ages, retention_max_age_ms, keep_superseded_segments) {
+	constructor(row_group_target_bytes, row_group_interval_ms, segment_max_bytes, segment_interval_ms, max_pending_io_bytes, compaction_min_segments, compression, statistics, initial_wall_ms, initial_monotonic_ms, retention_table_names, retention_table_ages, retention_max_age_ms, keep_superseded_segments) {
 		const val3 = +row_group_target_bytes;
 		const val4 = +row_group_interval_ms;
 		const val5 = +segment_max_bytes;
@@ -675,11 +983,10 @@ var Engine = class {
 		const val8 = +compaction_min_segments;
 		const val9 = +compression;
 		const val10 = +statistics;
-		const val11 = +partition_ms;
-		const val12 = +initial_wall_ms;
-		const val13 = +initial_monotonic_ms;
-		const val14 = +(isLikeNone(retention_max_age_ms) ? 0 : retention_max_age_ms);
-		const val15 = +keep_superseded_segments;
+		const val11 = +initial_wall_ms;
+		const val12 = +initial_monotonic_ms;
+		const val13 = +(isLikeNone(retention_max_age_ms) ? 0 : retention_max_age_ms);
+		const val14 = +keep_superseded_segments;
 		let ptr0, len0, ptr1, len1;
 		try {
 			ptr0 = passArrayJsValueToWasm0(retention_table_names, wasm.__wbindgen_malloc);
@@ -694,7 +1001,7 @@ var Engine = class {
 			}
 			throw e;
 		}
-		const ret = wasm.engine_new(val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, val13, ptr0, len0, ptr1, len1, !isLikeNone(retention_max_age_ms), val14, val15);
+		const ret = wasm.engine_new(val3, val4, val5, val6, val7, val8, val9, val10, val11, val12, ptr0, len0, ptr1, len1, !isLikeNone(retention_max_age_ms), val13, val14);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		this.__wbg_ptr = ret[0];
 		EngineFinalization.register(this, this.__wbg_ptr, this);
@@ -731,34 +1038,6 @@ var Engine = class {
 		return wasm.engine_notificationDeletedSegments(this.__wbg_ptr) >>> 0;
 	}
 	/**
-	* 起動時刻では期限を過ぎているが、起動後の保持期間が経過するまで残すセグメントの合計バイト数を返す。
-	*
-	* それ以外の通知では 0 を返す。
-	* @returns {bigint}
-	*/
-	notificationExpiryCandidateBytes() {
-		const ret = wasm.engine_notificationExpiryCandidateBytes(this.__wbg_ptr);
-		return BigInt.asUintN(64, ret);
-	}
-	/**
-	* 起動時刻では期限を過ぎているが、起動後の保持期間が経過するまで残すパーティション数を返す。
-	*
-	* それ以外の通知では 0 を返す。
-	* @returns {number}
-	*/
-	notificationExpiryCandidatePartitions() {
-		return wasm.engine_notificationExpiryCandidatePartitions(this.__wbg_ptr) >>> 0;
-	}
-	/**
-	* 起動時刻では期限を過ぎているが、起動後の保持期間が経過するまで残すセグメント数を返す。
-	*
-	* それ以外の通知では 0 を返す。
-	* @returns {number}
-	*/
-	notificationExpiryCandidateSegments() {
-		return wasm.engine_notificationExpiryCandidateSegments(this.__wbg_ptr) >>> 0;
-	}
-	/**
 	* 取り出したパーティションの削除の、削除した合計バイト数を返す。
 	*
 	* それ以外の通知では 0 を返す。
@@ -767,6 +1046,16 @@ var Engine = class {
 	notificationPartitionBytes() {
 		const ret = wasm.engine_notificationPartitionBytes(this.__wbg_ptr);
 		return BigInt.asUintN(64, ret);
+	}
+	/**
+	* 取り出したパーティションの削除の、終了時刻 (次のウィンドウの開始時刻、エポック
+	* ミリ秒) を返す。
+	*
+	* それ以外の通知では 0 を返す。
+	* @returns {number}
+	*/
+	notificationPartitionEndMs() {
+		return wasm.engine_notificationPartitionEndMs(this.__wbg_ptr);
 	}
 	/**
 	* 取り出したパーティションの削除の、削除したセグメントの数を返す。
@@ -882,6 +1171,34 @@ var Engine = class {
 		return wasm.engine_notificationTable(this.__wbg_ptr) >>> 0;
 	}
 	/**
+	* テーブルの partition spec の履歴と、現在の spec ID を JSON で返す。
+	*
+	* `{"specs": [[{"column": "<カラム名>", "transform": "identity"}], [{"transform": "hour"}]], "currentSpecId": 1}`
+	* の形である。値 transform のフィールドは `column` を持ち、時間 transform のフィールドは
+	* 持たない。カタログを更新する側が、spec を変更する前にエンジンの履歴と照合するために使う。
+	* @param {number} table
+	* @returns {string}
+	*/
+	partitionSpecs(table) {
+		let deferred2_0;
+		let deferred2_1;
+		try {
+			const ret = wasm.engine_partitionSpecs(this.__wbg_ptr, table);
+			var ptr1 = ret[0];
+			var len1 = ret[1];
+			if (ret[3]) {
+				ptr1 = 0;
+				len1 = 0;
+				throw takeFromExternrefTable0(ret[2]);
+			}
+			deferred2_0 = ptr1;
+			deferred2_1 = len1;
+			return getStringFromWasm0(ptr1, len1);
+		} finally {
+			wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+		}
+	}
+	/**
 	* 完了していない書き込みの合計バイト数を返す。
 	* @returns {number}
 	*/
@@ -939,11 +1256,15 @@ var Engine = class {
 	/**
 	* 指定したセグメントを、組み立て中のスキーマで書き直す
 	*
-	* スキーマは末尾へのカラム追加でなければならない。追加したカラムは NULL で埋める。
+	* 全カラムに field ID があり、スキーマは末尾へのカラム追加でなければならない。
+	* 追加したカラムは NULL で埋める。
 	* 元のセグメントは、カタログが新しいスナップショットを公開するまで一覧に残す。
+	*
+	* `lineage` を省略した場合は行リネージを引き継がず、出力には行リネージのカラムを
+	* 書かない。まだカタログへ公開していないセグメントを書き直すときに使う。
 	* @param {number} table
 	* @param {string[]} paths
-	* @param {string} lineage
+	* @param {string | null} [lineage]
 	* @returns {boolean}
 	*/
 	rewriteSegments(table, paths, lineage) {
@@ -952,7 +1273,7 @@ var Engine = class {
 		try {
 			ptr0 = passArrayJsValueToWasm0(paths, wasm.__wbindgen_malloc);
 			len0 = WASM_VECTOR_LEN;
-			ptr1 = passStringToWasm0(lineage, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+			ptr1 = isLikeNone(lineage) ? 0 : passStringToWasm0(lineage, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 			len1 = WASM_VECTOR_LEN;
 		} catch (e) {
 			if (ptr1) wasm.__wbindgen_free(ptr1, len1 * 1, 1);
@@ -976,9 +1297,11 @@ var Engine = class {
 	* 更新できるのは登録しているテーブルだけであるため、ほかのテーブルを書き換えない。
 	* @param {string[] | null} [tables]
 	* @param {string | null} [lineage]
+	* @param {number | null} [min_segments]
 	* @returns {boolean}
 	*/
-	rewrite(tables, lineage) {
+	rewrite(tables, lineage, min_segments) {
+		const val3 = +(isLikeNone(min_segments) ? Number.MAX_SAFE_INTEGER : min_segments >>> 0);
 		let ptr0, len0, ptr1, len1;
 		try {
 			ptr0 = isLikeNone(tables) ? 0 : passArrayJsValueToWasm0(tables, wasm.__wbindgen_malloc);
@@ -993,7 +1316,7 @@ var Engine = class {
 			}
 			throw e;
 		}
-		const ret = wasm.engine_rewrite(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+		const ret = wasm.engine_rewrite(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
 		if (ret[2]) throw takeFromExternrefTable0(ret[1]);
 		return ret[0] !== 0;
 	}
@@ -1003,16 +1326,20 @@ var Engine = class {
 	* - `name`: カラム名
 	* - `column_type`: データ型
 	* - `nullable`: NULL を許容するかどうか
+	* - `id`: Iceberg の field ID。省略した場合、新しいカラムにはエンジンが ID を割り当て、
+	*   既存のカラムは [`Engine::alter_table`] で元の ID を引き継ぐ
 	* @param {string} name
 	* @param {ColumnType} column_type
 	* @param {boolean} nullable
+	* @param {number | null} [id]
 	*/
-	schemaAdd(name, column_type, nullable) {
+	schemaAdd(name, column_type, nullable, id) {
 		const val2 = +column_type;
 		const val3 = +nullable;
+		const val4 = +(isLikeNone(id) ? Number.MAX_SAFE_INTEGER : id >> 0);
 		const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
 		const len0 = WASM_VECTOR_LEN;
-		wasm.engine_schemaAdd(this.__wbg_ptr, ptr0, len0, val2, val3);
+		wasm.engine_schemaAdd(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
 	}
 	/**
 	* 組み立て中のスキーマを空にする。
@@ -1073,22 +1400,105 @@ var Engine = class {
 		return BigInt.asUintN(64, ret);
 	}
 	/**
-	* 確定済みのセグメントのパーティションの幅 (ミリ秒) を返す。
-	* 添字が範囲外の場合は 0 を返す。
+	* 確定済みのセグメントの bucket transform のパーティションの値を返す。
+	*
+	* bucket transform ではないパーティション、および添字が範囲外の場合は `undefined` を
+	* 返す。
+	* @param {number} index
+	* @returns {number | undefined}
+	*/
+	segmentPartitionBucketValue(index) {
+		const ret = wasm.engine_segmentPartitionBucketValue(this.__wbg_ptr, index);
+		return ret === Number.MAX_SAFE_INTEGER ? void 0 : ret;
+	}
+	/**
+	* 確定済みのセグメントの、Int64 の identity transform のパーティションの値を返す。
+	*
+	* 時間 transform と String の identity transform のパーティション、および添字が
+	* 範囲外の場合は `undefined` を返す。
+	* @param {number} index
+	* @returns {bigint | undefined}
+	*/
+	segmentPartitionIdentityValue(index) {
+		const ret = wasm.engine_segmentPartitionIdentityValue(this.__wbg_ptr, index);
+		return ret[0] === 0 ? void 0 : ret[1];
+	}
+	/**
+	* 確定済みのセグメントが、値 transform のソースが NULL である行のパーティションに
+	* 属するかを返す。
+	*
+	* NULL のパーティションではないパーティション、および添字が範囲外の場合は
+	* `undefined` を返す。void transform のパーティションは NULL ではない。
+	* @param {number} index
+	* @returns {boolean | undefined}
+	*/
+	segmentPartitionIsNull(index) {
+		const ret = wasm.engine_segmentPartitionIsNull(this.__wbg_ptr, index);
+		return ret === 0xffffff ? void 0 : ret !== 0;
+	}
+	/**
+	* 確定済みのセグメントが、時間 transform のコンポーネントを持つパーティションに属するかを
+	* 返す。
+	*
+	* 複数フィールドのパーティションでも、時間 transform のフィールドがあれば `true` を返す。
+	* 値 transform だけのパーティションと、添字が範囲外の場合は `false` を返す。
+	* @param {number} index
+	* @returns {boolean}
+	*/
+	segmentPartitionIsTime(index) {
+		return wasm.engine_segmentPartitionIsTime(this.__wbg_ptr, index) !== 0;
+	}
+	/**
+	* 確定済みのセグメントが void transform のパーティションに属するかを返す。
+	*
+	* void transform ではないパーティション、および添字が範囲外の場合は `undefined` を
+	* 返す。
+	* @param {number} index
+	* @returns {boolean | undefined}
+	*/
+	segmentPartitionIsVoid(index) {
+		const ret = wasm.engine_segmentPartitionIsVoid(this.__wbg_ptr, index);
+		return ret === 0xffffff ? void 0 : ret !== 0;
+	}
+	/**
+	* 確定済みのセグメントが属する partition spec の ID を返す。
+	*
+	* パスに `v<specId>_` の接頭辞が付く spec では 1 以上になる。spec 0 のセグメントは 0 を
+	* 返す。添字が範囲外の場合は 0 を返す。
 	* @param {number} index
 	* @returns {number}
 	*/
-	segmentPartitionMs(index) {
-		return wasm.engine_segmentPartitionMs(this.__wbg_ptr, index);
+	segmentPartitionSpecId(index) {
+		return wasm.engine_segmentPartitionSpecId(this.__wbg_ptr, index) >>> 0;
 	}
 	/**
 	* 確定済みのセグメントのパーティションの開始時刻 (エポックミリ秒) を返す。
+	*
+	* 時間 transform ではないパーティションでは開始時刻がないため 0 を返す。値 transform の
+	* 値は [`Engine::segment_partition_identity_value`] などの専用の関数で読む。
 	* 添字が範囲外の場合は 0 を返す。
 	* @param {number} index
 	* @returns {number}
 	*/
 	segmentPartitionStartMs(index) {
 		return wasm.engine_segmentPartitionStartMs(this.__wbg_ptr, index);
+	}
+	/**
+	* 確定済みのセグメントの、String の identity transform のパーティションの値を返す。
+	*
+	* String の identity transform ではないパーティション、および添字が範囲外の場合は
+	* `undefined` を返す。
+	* @param {number} index
+	* @returns {string | undefined}
+	*/
+	segmentPartitionStringIdentityValue(index) {
+		const ret = wasm.engine_segmentPartitionStringIdentityValue(this.__wbg_ptr, index);
+		let v1;
+		if (ret[0] !== 0) {
+			v1 = getStringFromWasm0(ret[0], ret[1]);
+			wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		}
+		return v1;
 	}
 	/**
 	* 確定済みのセグメントのパスを返す。添字が範囲外の場合は空文字列を返す。
@@ -1145,6 +1555,59 @@ var Engine = class {
 			return getStringFromWasm0(ret[0], ret[1]);
 		} finally {
 			wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+		}
+	}
+	/**
+	* 起動した実時刻の上で期限切れに見えるパーティションの、セグメントの合計バイト数を返す。
+	* @returns {bigint}
+	*/
+	startupExpiryCandidateBytes() {
+		const ret = wasm.engine_startupExpiryCandidateBytes(this.__wbg_ptr);
+		return BigInt.asUintN(64, ret);
+	}
+	/**
+	* 起動した実時刻の上で期限切れに見えるパーティションの数を返す。
+	*
+	* パーティションの終了時刻はテーブルの partition spec から決まるため、テーブルを登録した
+	* 分だけを数える。
+	* @returns {number}
+	*/
+	startupExpiryCandidatePartitions() {
+		return wasm.engine_startupExpiryCandidatePartitions(this.__wbg_ptr) >>> 0;
+	}
+	/**
+	* 起動した実時刻の上で期限切れに見えるパーティションの、セグメントの数を返す。
+	* @returns {number}
+	*/
+	startupExpiryCandidateSegments() {
+		return wasm.engine_startupExpiryCandidateSegments(this.__wbg_ptr) >>> 0;
+	}
+	/**
+	* テーブルのユーザーカラムとパーティション用カラムの field ID を JSON で返す。
+	*
+	* `{"fields":[{"name":"id","id":1}],"partitionColumnId":2}` の形である。共有している
+	* エンジンの既存登録から field ID を読み、metadata.json と一致させるために使う。
+	* `table` が未登録の場合は [`JsError`] を返す。
+	* @param {number} table
+	* @returns {string}
+	*/
+	tableFieldIds(table) {
+		let deferred2_0;
+		let deferred2_1;
+		try {
+			const ret = wasm.engine_tableFieldIds(this.__wbg_ptr, table);
+			var ptr1 = ret[0];
+			var len1 = ret[1];
+			if (ret[3]) {
+				ptr1 = 0;
+				len1 = 0;
+				throw takeFromExternrefTable0(ret[2]);
+			}
+			deferred2_0 = ptr1;
+			deferred2_1 = len1;
+			return getStringFromWasm0(ptr1, len1);
+		} finally {
+			wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
 		}
 	}
 	/**
@@ -1255,10 +1718,14 @@ var IcebergArtifacts = class IcebergArtifacts {
 	}
 	/**
 	* 残るファイルごとに、先頭の行 ID、追加時のスナップショット ID、sequence number を返す。
+	*
+	* 先頭の行 ID を持たない来歴が残っている場合は例外を投げる。`-1` などの代わりの値を
+	* 返すと、呼び出し側が有効な行 ID と取り違えるためである。
 	* @returns {BigInt64Array}
 	*/
 	takeFileOrigins() {
 		const ret = wasm.icebergartifacts_takeFileOrigins(this.__wbg_ptr);
+		if (ret[3]) throw takeFromExternrefTable0(ret[2]);
 		var v1 = getArrayI64FromWasm0(ret[0], ret[1]).slice();
 		wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
 		return v1;
@@ -1291,6 +1758,89 @@ var IcebergArtifacts = class IcebergArtifacts {
 		const ret = wasm.icebergartifacts_takeMetadata(this.__wbg_ptr);
 		var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
 		wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		return v1;
+	}
+	/**
+	* 指定した添字の、新しく書いた削除 manifest の内容を取り出す。
+	*
+	* 添字が範囲外の場合は空のバイト列を返す。
+	* @param {number} index
+	* @returns {Uint8Array}
+	*/
+	takeWrittenDeleteManifest(index) {
+		const ret = wasm.icebergartifacts_takeWrittenDeleteManifest(this.__wbg_ptr, index);
+		var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		return v1;
+	}
+	/**
+	* 指定した添字の、新しく書いたデータ manifest の内容を取り出す。
+	*
+	* 添字が範囲外の場合は空のバイト列を返す。
+	* @param {number} index
+	* @returns {Uint8Array}
+	*/
+	takeWrittenManifest(index) {
+		const ret = wasm.icebergartifacts_takeWrittenManifest(this.__wbg_ptr, index);
+		var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		return v1;
+	}
+	/**
+	* version-hint.text の場所を返す。
+	*
+	* これは Iceberg の仕様ではなく、カタログを持たない読み手 (DuckDB など) が
+	* 最新版を解決するための慣習である。
+	* @returns {string}
+	*/
+	versionHintPath() {
+		let deferred1_0;
+		let deferred1_1;
+		try {
+			const ret = wasm.icebergartifacts_versionHintPath(this.__wbg_ptr);
+			deferred1_0 = ret[0];
+			deferred1_1 = ret[1];
+			return getStringFromWasm0(ret[0], ret[1]);
+		} finally {
+			wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+		}
+	}
+	/**
+	* version-hint.text の内容を返す。
+	*
+	* 内容は版番号だけで、改行を含めない。
+	* @returns {string}
+	*/
+	versionHint() {
+		let deferred1_0;
+		let deferred1_1;
+		try {
+			const ret = wasm.icebergartifacts_versionHint(this.__wbg_ptr);
+			deferred1_0 = ret[0];
+			deferred1_1 = ret[1];
+			return getStringFromWasm0(ret[0], ret[1]);
+		} finally {
+			wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+		}
+	}
+	/**
+	* 新しく書いた削除 manifest のパスを、spec ID の昇順に返す。
+	* @returns {string[]}
+	*/
+	writtenDeleteManifestPaths() {
+		const ret = wasm.icebergartifacts_writtenDeleteManifestPaths(this.__wbg_ptr);
+		var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+		wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+		return v1;
+	}
+	/**
+	* 新しく書いたデータ manifest のパスを、spec ID の昇順に返す。
+	* @returns {string[]}
+	*/
+	writtenManifestPaths() {
+		const ret = wasm.icebergartifacts_writtenManifestPaths(this.__wbg_ptr);
+		var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+		wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
 		return v1;
 	}
 };
@@ -1610,6 +2160,48 @@ var ParquetFile = class {
 };
 if (Symbol.dispose) ParquetFile.prototype[Symbol.dispose] = ParquetFile.prototype.free;
 /**
+* push で送信する Parquet のデータ本体と Footer の組み立て方。
+*/
+var ParquetPushFile = class ParquetPushFile {
+	static __wrap(ptr) {
+		const obj = Object.create(ParquetPushFile.prototype);
+		obj.__wbg_ptr = ptr;
+		ParquetPushFileFinalization.register(obj, obj.__wbg_ptr, obj);
+		return obj;
+	}
+	__destroy_into_raw() {
+		const ptr = this.__wbg_ptr;
+		this.__wbg_ptr = 0;
+		ParquetPushFileFinalization.unregister(this);
+		return ptr;
+	}
+	free() {
+		const ptr = this.__destroy_into_raw();
+		wasm.__wbg_parquetpushfile_free(ptr, 0);
+	}
+	/**
+	* 変換後の Footer メタデータを取り出す。バイト数と Magic Bytes は含めない。
+	* @returns {Uint8Array}
+	*/
+	takeMetadata() {
+		const ret = wasm.parquetpushfile_takeMetadata(this.__wbg_ptr);
+		var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+		return v1;
+	}
+	/**
+	* 元ファイルから残す範囲を、開始位置と終了位置 (含まない) の組の列として取り出す。
+	* @returns {BigUint64Array}
+	*/
+	takeRanges() {
+		const ret = wasm.parquetpushfile_takeRanges(this.__wbg_ptr);
+		var v1 = getArrayU64FromWasm0(ret[0], ret[1]).slice();
+		wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+		return v1;
+	}
+};
+if (Symbol.dispose) ParquetPushFile.prototype[Symbol.dispose] = ParquetPushFile.prototype.free;
+/**
 * 記録されているパニックのメッセージを返す。
 *
 * パニックしていない場合は空文字列を返す。長いメッセージは途中で切れており、
@@ -1682,6 +2274,10 @@ const ParquetFileFinalization = typeof FinalizationRegistry === "undefined" ? {
 	register: () => {},
 	unregister: () => {}
 } : new FinalizationRegistry((ptr) => wasm.__wbg_parquetfile_free(ptr, 1));
+const ParquetPushFileFinalization = typeof FinalizationRegistry === "undefined" ? {
+	register: () => {},
+	unregister: () => {}
+} : new FinalizationRegistry((ptr) => wasm.__wbg_parquetpushfile_free(ptr, 1));
 function addToExternrefTable0(obj) {
 	const idx = wasm.__externref_table_alloc();
 	wasm.__wbindgen_externrefs.set(idx, obj);
@@ -1714,6 +2310,10 @@ function getArrayJsValueFromWasm0(ptr, len) {
 function getArrayU32FromWasm0(ptr, len) {
 	ptr = ptr >>> 0;
 	return getUint32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
+}
+function getArrayU64FromWasm0(ptr, len) {
+	ptr = ptr >>> 0;
+	return getBigUint64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
 }
 function getArrayU8FromWasm0(ptr, len) {
 	ptr = ptr >>> 0;
@@ -1952,6 +2552,51 @@ const COMPRESSION_CODECS = {
 	uncompressed: CompressionCodec.Uncompressed,
 	zstd: CompressionCodec.Zstd
 };
+/** i32 への変換で小数や桁あふれが別の有効な ID に化ける前に検証する */
+function checkedFieldId(id) {
+	if (!isValidFieldId(id)) throw new RangeError(`invalid field id: expected=positive non-reserved integer, actual=${String(id)}`);
+	return id;
+}
+function optionalFieldId(id) {
+	return id === void 0 ? void 0 : checkedFieldId(id);
+}
+/** Wasm の i32 配列へ変換する前に、すべてのカラムの ID を検証する */
+function fieldIdArray(ids) {
+	return Int32Array.from(ids, checkedFieldId);
+}
+/** カラム追加、書き直しでもテーブル作成時と同じ定義を渡す */
+function setSchema(engine, fields, defaults) {
+	engine.schemaClear();
+	for (const field of fields) {
+		engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable, optionalFieldId(field.id));
+		if (defaults !== void 0 && hasDefaultValue(defaults, field.name)) {
+			const value = defaults[field.name];
+			if (value !== void 0) engine.schemaSetDefault(field.name, COLUMN_TYPES[field.type], value);
+		}
+	}
+}
+/** テーブルの field ID の JSON を読み取る */
+function parseTableFieldIds(text) {
+	const parsed = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null) throw new Error(`invalid table field ids: expected=object, actual=${text}`);
+	const rawFields = Reflect.get(parsed, "fields");
+	const partitionColumnId = Reflect.get(parsed, "partitionColumnId");
+	if (!Array.isArray(rawFields)) throw new TypeError(`invalid table field ids: expectedFields=array, actualFields=${JSON.stringify(rawFields)}`);
+	if (!isValidFieldId(partitionColumnId)) throw new Error(`invalid table partition column id: expected=positive non-reserved integer, actual=${JSON.stringify(partitionColumnId)}`);
+	return {
+		fields: rawFields.map((raw, index) => {
+			if (typeof raw !== "object" || raw === null) throw new Error(`invalid table field id entry: index=${index}, expected=object, actual=${JSON.stringify(raw)}`);
+			const name = Reflect.get(raw, "name");
+			const id = Reflect.get(raw, "id");
+			if (typeof name !== "string" || !isValidFieldId(id)) throw new Error(`invalid table field id entry: index=${index}, expectedName=string, actualName=${JSON.stringify(name)}, expectedId=positive non-reserved integer, actualId=${JSON.stringify(id)}`);
+			return {
+				name,
+				id
+			};
+		}),
+		partitionColumnId
+	};
+}
 /**
 * Wasm のインスタンスの準備。最初にエンジンを作るときに始める
 *
@@ -2029,6 +2674,45 @@ function call(body) {
 	}
 }
 /**
+* Wasm が返した partition spec の履歴と現在の spec ID を読み取る
+*
+* `{"specs": [[{"column": "kind", "transform": "identity"}], [{"transform": "hour"}]], "currentSpecId": 1}`
+* の形を読む。値 transform のフィールドは `column` を持ち、時間 transform のフィールドは
+* 持たない。読めない場合は失敗させる。
+*/
+function parsePartitionHistory(text) {
+	const parsed = JSON.parse(text);
+	if (typeof parsed !== "object" || parsed === null) throw new Error("invalid partition spec history: not an object");
+	const specsValue = Reflect.get(parsed, "specs");
+	const currentSpecId = Reflect.get(parsed, "currentSpecId");
+	if (!Array.isArray(specsValue)) throw new TypeError("invalid partition spec history: specs is not an array");
+	const specs = [];
+	for (const specValue of specsValue) {
+		if (!Array.isArray(specValue) || specValue.length === 0) throw new Error("invalid partition spec history: a spec has no fields");
+		const definitions = [];
+		for (const fieldValue of specValue) {
+			if (typeof fieldValue !== "object" || fieldValue === null) throw new Error("invalid partition spec history: a field is not an object");
+			const transform = Reflect.get(fieldValue, "transform");
+			const column = Reflect.get(fieldValue, "column");
+			if (typeof transform !== "string") throw new TypeError("invalid partition spec history: a transform is not a string");
+			const normalizedTransform = partitionTransformOf(transform);
+			if (normalizedTransform === void 0) throw new Error(`invalid partition spec history: transform=${JSON.stringify(transform)}`);
+			if (column === void 0) definitions.push({ transform: normalizedTransform });
+			else if (typeof column === "string") definitions.push({
+				column,
+				transform: normalizedTransform
+			});
+			else throw new Error("invalid partition spec history: a column is not a string");
+		}
+		specs.push(normalizePartition(definitions));
+	}
+	if (typeof currentSpecId !== "number" || !Number.isSafeInteger(currentSpecId) || currentSpecId < 0 || currentSpecId >= specs.length) throw new Error("invalid partition spec history: currentSpecId is out of range");
+	return {
+		specs,
+		currentSpecId
+	};
+}
+/**
 * ake-wasm のエンジン 1 つを包むクラス
 *
 * ここでは I/O を行わない。エンジンが依頼する操作を取り出し、結果を通知するだけである。
@@ -2054,15 +2738,14 @@ var AkeEngine = class AkeEngine {
 	* パニックした後は、同じインスタンスの上のどのエンジンも使えない。
 	*/
 	static async create(wasm, options, onPanic) {
-		const partitionMs = options.partitionMs ?? 36e5;
-		const retention = normalizeRetention(options.retention, partitionMs);
+		const retention = normalizeRetention(options.retention);
 		const tables = Object.entries(retention?.tableMaxAgeMs ?? {});
 		await instantiate(wasm);
 		const clock = options.initialClock ?? {
 			wallMs: Date.now(),
 			monotonicMs: performance.now()
 		};
-		const engine = call(() => new Engine(options.rowGroupTargetBytes, options.rowGroupIntervalMs, options.segmentMaxBytes, options.segmentIntervalMs, options.maxPendingIoBytes, options.compactionMinSegments, COMPRESSION_CODECS[options.compression], options.statistics, partitionMs, clock.wallMs, clock.monotonicMs, tables.map(([name]) => name), Float64Array.from(tables, ([, age]) => age), retention?.maxAgeMs, options.keepSupersededSegments ?? false));
+		const engine = call(() => new Engine(options.rowGroupTargetBytes, options.rowGroupIntervalMs, options.segmentMaxBytes, options.segmentIntervalMs, options.maxPendingIoBytes, options.compactionMinSegments, COMPRESSION_CODECS[options.compression], options.statistics, clock.wallMs, clock.monotonicMs, tables.map(([name]) => name), Float64Array.from(tables, ([, age]) => age), retention?.maxAgeMs, options.keepSupersededSegments ?? false));
 		return new AkeEngine(engine, onPanic);
 	}
 	/** エンジンを破棄する。破棄した後はこのオブジェクトを使えない */
@@ -2080,20 +2763,43 @@ var AkeEngine = class AkeEngine {
 		});
 	}
 	/** テーブルを作り、その ID を返す */
-	createTable(name, fields) {
+	createTable(name, fields, partition, partitionColumnId) {
 		return call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
-			return engine.createTable(name);
+			setSchema(engine, fields);
+			return engine.createTable(name, partition === void 0 ? void 0 : JSON.stringify(normalizePartition(partition)), optionalFieldId(partitionColumnId));
 		});
+	}
+	/**
+	* partition spec の履歴を持つテーブルを作り、その ID を返す
+	*
+	* `partitions` は spec ID の昇順に並ぶ spec の指定である。既存のストアを開き直すときに、
+	* カタログに記録した履歴を渡す。`defaultSpecId` は新しい書き込みに使う spec の ID である。
+	*/
+	createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId) {
+		return call(() => {
+			const engine = this.#engine;
+			setSchema(engine, fields);
+			return engine.createTableWithHistory(name, JSON.stringify(partitions), defaultSpecId, optionalFieldId(partitionColumnId));
+		});
+	}
+	/** テーブルの partition spec を変更し、履歴に同じ spec が無ければ末尾へ追加し、あればその spec へ切り替えて、現在の spec の ID を返す */
+	alterPartition(table, partition) {
+		return call(() => this.#engine.alterPartition(table, JSON.stringify(partition)));
+	}
+	/** テーブルの partition spec の履歴と、現在の spec ID を返す */
+	partitionSpecs(table) {
+		return call(() => parsePartitionHistory(this.#engine.partitionSpecs(table)));
+	}
+	/** テーブルの field ID を返す */
+	tableFieldIds(table) {
+		return call(() => parseTableFieldIds(this.#engine.tableFieldIds(table)));
 	}
 	/** テーブルのスキーマを、末尾へのカラム追加で広げる */
 	alterTable(table, fields) {
 		call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
+			setSchema(engine, fields);
 			engine.alterTable(table);
 		});
 	}
@@ -2122,13 +2828,13 @@ var AkeEngine = class AkeEngine {
 	*
 	* `payload` は、テキストの全体を入れる VARIANT のカラムの名前である。
 	*/
-	createJsonTable(name, columns, payload, shredded) {
+	createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId) {
 		return call(() => {
 			const engine = this.#engine;
 			engine.jsonMappingClear();
 			for (const column of columns) engine.jsonMappingAdd(column.name, column.key, JSON_COLUMN_TYPES[column.type], column.nullable);
 			for (const key of shredded) engine.jsonShreddingAdd(key);
-			return engine.createJsonTable(name, payload);
+			return engine.createJsonTable(name, payload, JSON.stringify(partition), fieldIds === void 0 ? void 0 : fieldIdArray(fieldIds), optionalFieldId(partitionColumnId));
 		});
 	}
 	/**
@@ -2267,12 +2973,7 @@ var AkeEngine = class AkeEngine {
 				case NotificationKind.Ready: return {
 					kind: "ready",
 					deletedIncompleteSegments: engine.notificationDeletedSegments(),
-					deletedSupersededSegments: engine.notificationSupersededSegments(),
-					startupExpiryCandidates: {
-						partitions: engine.notificationExpiryCandidatePartitions(),
-						segments: engine.notificationExpiryCandidateSegments(),
-						bytes: engine.notificationExpiryCandidateBytes()
-					}
+					deletedSupersededSegments: engine.notificationSupersededSegments()
 				};
 				case NotificationKind.RecoveryFailed: return {
 					kind: "recoveryFailed",
@@ -2317,6 +3018,7 @@ var AkeEngine = class AkeEngine {
 					kind: "partitionDropped",
 					table: engine.notificationPartitionTable(),
 					partitionStartMs: engine.notificationPartitionStartMs(),
+					partitionEndMs: engine.notificationPartitionEndMs(),
 					segments: engine.notificationPartitionSegments(),
 					bytes: engine.notificationPartitionBytes()
 				};
@@ -2324,6 +3026,7 @@ var AkeEngine = class AkeEngine {
 					kind: "partitionDropFailed",
 					table: engine.notificationPartitionTable(),
 					partitionStartMs: engine.notificationPartitionStartMs(),
+					partitionEndMs: engine.notificationPartitionEndMs(),
 					segments: engine.notificationPartitionSegments(),
 					bytes: engine.notificationPartitionBytes()
 				};
@@ -2336,16 +3039,32 @@ var AkeEngine = class AkeEngine {
 			const engine = this.#engine;
 			const segments = [];
 			const count = engine.segmentCount();
-			for (let index = 0; index < count; index += 1) segments.push({
-				path: engine.segmentPath(index),
-				table: engine.segmentTable(index),
-				partitionMs: engine.segmentPartitionMs(index),
-				partitionStartMs: engine.segmentPartitionStartMs(index),
-				sequence: engine.segmentSequence(index),
-				lastSequence: engine.segmentLastSequence(index),
-				bytes: engine.segmentBytes(index),
-				rows: engine.segmentRows(index)
-			});
+			for (let index = 0; index < count; index += 1) {
+				const partitionIdentity = engine.segmentPartitionIdentityValue(index);
+				const partitionStringIdentity = engine.segmentPartitionStringIdentityValue(index);
+				const partitionBucket = engine.segmentPartitionBucketValue(index);
+				const partitionVoid = engine.segmentPartitionIsVoid(index);
+				const partitionNull = engine.segmentPartitionIsNull(index);
+				const path = engine.segmentPath(index);
+				const partitionName = path.split("/").at(-2) ?? "";
+				segments.push({
+					path,
+					table: engine.segmentTable(index),
+					partitionStartMs: engine.segmentPartitionStartMs(index),
+					partitionIsTime: engine.segmentPartitionIsTime(index),
+					partitionName,
+					partitionSpecId: engine.segmentPartitionSpecId(index),
+					...partitionIdentity === void 0 ? {} : { partitionIdentity },
+					...partitionStringIdentity === void 0 ? {} : { partitionStringIdentity },
+					...partitionBucket === void 0 ? {} : { partitionBucket },
+					...partitionVoid === void 0 ? {} : { partitionVoid },
+					...partitionNull === void 0 ? {} : { partitionNull },
+					sequence: engine.segmentSequence(index),
+					lastSequence: engine.segmentLastSequence(index),
+					bytes: engine.segmentBytes(index),
+					rows: engine.segmentRows(index)
+				});
+			}
 			return segments;
 		});
 	}
@@ -2359,20 +3078,19 @@ var AkeEngine = class AkeEngine {
 		return call(() => this.#engine.compact());
 	}
 	/** 入力を残したまま、小さなセグメントをまとめて書き直す */
-	rewrite(tables, lineage) {
-		return call(() => this.#engine.rewrite(tables === void 0 ? void 0 : [...tables], lineage === void 0 ? void 0 : JSON.stringify(lineage)));
+	rewrite(tables, lineage, minSegments) {
+		return call(() => this.#engine.rewrite(tables === void 0 ? void 0 : [...tables], lineage === void 0 ? void 0 : JSON.stringify(lineage), minSegments));
 	}
-	/** 指定したセグメントを、指定したスキーマで書き直す */
+	/**
+	* 指定したセグメントを、指定したスキーマで書き直す
+	*
+	* `lineage` を省略した場合は行リネージを引き継がず、出力に行 ID のカラムを書かない。
+	*/
 	rewriteSegments(table, paths, fields, defaults, lineage) {
 		return call(() => {
 			const engine = this.#engine;
-			engine.schemaClear();
-			for (const field of fields) {
-				engine.schemaAdd(field.name, COLUMN_TYPES[field.type], field.nullable);
-				const value = defaults[field.name];
-				if (value !== void 0) engine.schemaSetDefault(field.name, COLUMN_TYPES[field.type], value);
-			}
-			return engine.rewriteSegments(table, [...paths], JSON.stringify(lineage));
+			setSchema(engine, fields, defaults);
+			return engine.rewriteSegments(table, [...paths], lineage === void 0 ? void 0 : JSON.stringify(lineage));
 		});
 	}
 	/** 指定したパスを確定済みの一覧から外す。ファイルは削除しない */
@@ -2390,6 +3108,22 @@ var AkeEngine = class AkeEngine {
 	/** 完了していない書き込みの合計バイト数を返す */
 	pendingIoBytes() {
 		return call(() => this.#engine.pendingIoBytes());
+	}
+	/**
+	* 起動した実時刻の上で期限切れに見えるパーティションの概要を返す
+	*
+	* パーティションの終了時刻はテーブルの partition spec の時間 transform から決まるため、
+	* テーブルを登録した分だけを数える。
+	*/
+	startupExpiryCandidates() {
+		return call(() => {
+			const engine = this.#engine;
+			return {
+				partitions: engine.startupExpiryCandidatePartitions(),
+				segments: engine.startupExpiryCandidateSegments(),
+				bytes: engine.startupExpiryCandidateBytes()
+			};
+		});
 	}
 	/** 組み立て中のバッチにカラムを 1 つ追加する */
 	#addColumn(column) {
@@ -2489,6 +3223,8 @@ var EngineRunner = class EngineRunner {
 	#compactionWaiter;
 	/** 同時に依頼された手動のコンパクションが共有する処理 */
 	#compacting;
+	/** 手動のコンパクションと書き換えの依頼を、1 つずつ実行する待ち行列 */
+	#compactionQueue = Promise.resolve();
 	/** テーブル名からエンジンのテーブル ID への対応 */
 	#tables = /* @__PURE__ */ new Map();
 	/** 実行中の I/O の処理。実行していない間は undefined */
@@ -2530,7 +3266,7 @@ var EngineRunner = class EngineRunner {
 			return {
 				runner,
 				deletedIncompleteSegments: recovery.deletedIncompleteSegments,
-				startupExpiryCandidates: recovery.startupExpiryCandidates
+				startupExpiryCandidates: runner.startupExpiryCandidates()
 			};
 		} catch (error) {
 			try {
@@ -2539,10 +3275,50 @@ var EngineRunner = class EngineRunner {
 			throw error;
 		}
 	}
+	/** 起動した実時刻の上で期限切れに見えるパーティションの概要を返す */
+	startupExpiryCandidates() {
+		return this.#engine.startupExpiryCandidates();
+	}
 	/** テーブルを作る */
-	createTable(name, fields) {
+	createTable(name, fields, partition, partitionColumnId) {
 		this.#ensureUsable();
-		this.#tables.set(name, this.#engine.createTable(name, fields));
+		this.#tables.set(name, this.#engine.createTable(name, fields, partition, partitionColumnId));
+	}
+	/** partition spec の履歴を持つテーブルを作る */
+	createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId) {
+		this.#ensureUsable();
+		this.#tables.set(name, this.#engine.createTableWithHistory(name, fields, partitions, defaultSpecId, partitionColumnId));
+	}
+	/**
+	* テーブルの partition spec を変更し、履歴に同じ spec が無ければ末尾へ追加し、あれば
+	* その spec へ切り替えて、現在の spec の ID を返す
+	*/
+	alterPartition(name, partition) {
+		this.#ensureUsable();
+		const tableId = this.#tables.get(name);
+		if (tableId === void 0) throw new RangeError(`unknown table: name=${name}`);
+		const specId = this.#engine.alterPartition(tableId, partition);
+		this.#schedule();
+		return specId;
+	}
+	/**
+	* テーブルの partition spec の履歴と、現在の spec ID を返す
+	*
+	* エンジンはタブ間で共有されるため、カタログを更新する側は、spec を変更する前に
+	* この履歴と、自分が記録している履歴を照合する。
+	*/
+	partitionSpecs(name) {
+		this.#ensureUsable();
+		const tableId = this.#tables.get(name);
+		if (tableId === void 0) throw new RangeError(`unknown table: name=${name}`);
+		return this.#engine.partitionSpecs(tableId);
+	}
+	/** テーブルの field ID を返す。共有しているエンジンの既存登録を読むために使う */
+	fieldIdsOf(name) {
+		this.#ensureUsable();
+		const tableId = this.#tables.get(name);
+		if (tableId === void 0) throw new RangeError(`unknown table: name=${name}`);
+		return this.#engine.tableFieldIds(tableId);
 	}
 	/** テーブルのスキーマを、末尾へのカラム追加で広げる */
 	alterTable(name, fields) {
@@ -2566,9 +3342,9 @@ var EngineRunner = class EngineRunner {
 		return status;
 	}
 	/** JSON のテキストを行として取り込むテーブルを作る */
-	createJsonTable(name, columns, payload, shredded) {
+	createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId) {
 		this.#ensureUsable();
-		this.#tables.set(name, this.#engine.createJsonTable(name, columns, payload, shredded));
+		this.#tables.set(name, this.#engine.createJsonTable(name, columns, payload, shredded, partition, fieldIds, partitionColumnId));
 	}
 	/**
 	* JSON のテキストを 1 件 1 行として、テーブルに追加する
@@ -2634,12 +3410,12 @@ var EngineRunner = class EngineRunner {
 	async compact() {
 		this.#ensureUsable();
 		if (this.#compacting !== void 0) return this.#compacting;
-		const compacting = this.#compact();
+		const compacting = this.#serializeCompaction(() => this.#compact());
 		this.#compacting = compacting;
 		try {
 			return await compacting;
 		} finally {
-			this.#compacting = void 0;
+			if (this.#compacting === compacting) this.#compacting = void 0;
 		}
 	}
 	/**
@@ -2647,44 +3423,55 @@ var EngineRunner = class EngineRunner {
 	*
 	* 出力を確定済みの一覧へ追加し、元のセグメントも一覧に残す。Iceberg のカタログを
 	* 切り替えた後に finalize で元のセグメントを削除する。
+	*
+	* 同時に依頼された書き換えやコンパクションは、依頼された順に 1 つずつ実行する。
+	* 自動で始まったコンパクションが進行中の場合は、その終了を待ってから書き換える。
 	*/
-	async rewrite(tables, lineage) {
+	async rewrite(tables, lineage, minSegments) {
 		this.#ensureUsable();
-		if (this.#compacting !== void 0) return this.#compacting;
-		const rewriting = this.#rewrite(tables, lineage);
-		this.#compacting = rewriting;
-		try {
-			return await rewriting;
-		} finally {
-			this.#compacting = void 0;
-		}
+		return await this.#serializeCompaction(() => this.#rewrite(tables, lineage, minSegments));
 	}
 	/**
 	* 指定したセグメントを、指定したスキーマで書き直す
 	*
 	* スキーマは末尾へのカラム追加でなければならない。追加したカラムは NULL で埋める。
 	* 元のセグメントは、カタログを新しいスナップショットへ切り替えた後に finalize で削除する。
+	*
+	* `lineage` を省略した場合は行リネージを引き継がない。まだカタログへ公開していない
+	* セグメントは行 ID を持たないため、書き直すときは省略する。
+	*
+	* 同時に依頼された書き換えやコンパクションは、依頼された順に 1 つずつ実行する。
+	* 自動で始まったコンパクションが進行中の場合は、その終了を待ってから書き換える。
 	*/
 	async rewriteSegments(table, paths, fields, defaults, lineage) {
 		this.#ensureUsable();
 		const tableId = this.#tables.get(table);
 		if (tableId === void 0) throw new RangeError(`unknown table: name=${table}`);
-		if (this.#compacting !== void 0) return this.#compacting;
-		const rewriting = this.#rewriteSegments(tableId, paths, fields, defaults, lineage);
-		this.#compacting = rewriting;
+		return await this.#serializeCompaction(() => this.#rewriteSegments(tableId, paths, fields, defaults, lineage));
+	}
+	/**
+	* 手動のコンパクションと書き換えを、依頼された順に 1 つずつ実行する
+	*
+	* エンジンは進行中のコンパクションの完了を待つ処理を共有するため、別の依頼が進行中に
+	* 来ると、その依頼の結果を自分の結果として受け取ることがある。書き換えの対象や
+	* スキーマは依頼ごとに違うため、結果を共有せず、1 つずつ実行する。
+	*/
+	async #serializeCompaction(operation) {
+		const previous = this.#compactionQueue;
+		const { promise: release, resolve } = Promise.withResolvers();
+		this.#compactionQueue = (async () => {
+			await previous;
+			await release;
+		})();
+		await previous;
 		try {
-			return await rewriting;
+			return await operation();
 		} finally {
-			this.#compacting = void 0;
+			resolve();
 		}
 	}
-	/** 指定したセグメントを、指定したスキーマで 1 回書き直す */
-	async #rewriteSegments(tableId, paths, fields, defaults, lineage) {
-		this.#ensureUsable();
-		if (!this.#engine.isCompacting() && !this.#engine.rewriteSegments(tableId, paths, fields, defaults, lineage)) return {
-			compacted: 0,
-			replaced: 0
-		};
+	/** 進行中のコンパクションの結末を待つ */
+	async #awaitCompactionOutcome() {
 		const { promise, resolve, reject } = Promise.withResolvers();
 		this.#compactionWaiter = {
 			resolve,
@@ -2693,36 +3480,56 @@ var EngineRunner = class EngineRunner {
 		this.#schedule();
 		const outcome = await promise;
 		this.#ensureUsable();
+		return outcome;
+	}
+	/**
+	* エンジンが行っているコンパクションが終わるまで待つ
+	*
+	* 自動で始まったコンパクションの結果は、書き換えの依頼の結果ではない。自分の
+	* 書き換えを始める前に、進行中のコンパクションが終わるのを待つ。待っている間に
+	* I/O の失敗でコンパクションが中断した場合は、エンジンを続けて使える状態とは
+	* 限らないため、書き換えを失敗させる。
+	*/
+	async #waitForCompactionIdle() {
+		while (this.#engine.isCompacting()) {
+			const outcome = await this.#awaitCompactionOutcome();
+			if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		}
+		this.#ensureUsable();
+	}
+	/** 指定したセグメントを、指定したスキーマで 1 回書き直す */
+	async #rewriteSegments(tableId, paths, fields, defaults, lineage) {
+		await this.#waitForCompactionIdle();
+		if (!this.#engine.rewriteSegments(tableId, paths, fields, defaults, lineage)) return {
+			compacted: 0,
+			replaced: 0
+		};
+		const outcome = await this.#awaitCompactionOutcome();
 		if (outcome.kind === "compactionCompleted") return {
 			compacted: 1,
-			replaced: outcome.replaced
+			replaced: outcome.replaced,
+			path: outcome.path
 		};
-		if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		if (outcome.kind === "compactionFailed") throw new Error("compaction aborted: the input could not be compacted");
 		return {
 			compacted: 0,
 			replaced: 0
 		};
 	}
 	/** 入力を残したまま、コンパクションを 1 回行う */
-	async #rewrite(tables, lineage) {
-		this.#ensureUsable();
-		if (!this.#engine.isCompacting() && !this.#engine.rewrite(tables, lineage)) return {
+	async #rewrite(tables, lineage, minSegments) {
+		await this.#waitForCompactionIdle();
+		if (!this.#engine.rewrite(tables, lineage, minSegments)) return {
 			compacted: 0,
 			replaced: 0
 		};
-		const { promise, resolve, reject } = Promise.withResolvers();
-		this.#compactionWaiter = {
-			resolve,
-			reject
-		};
-		this.#schedule();
-		const outcome = await promise;
-		this.#ensureUsable();
+		const outcome = await this.#awaitCompactionOutcome();
 		if (outcome.kind === "compactionCompleted") return {
 			compacted: 1,
-			replaced: outcome.replaced
+			replaced: outcome.replaced,
+			path: outcome.path
 		};
-		if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
+		if (outcome.kind === "compactionFailed" && (tables !== void 0 || lineage !== void 0 || outcome.skipped === void 0)) throw new Error("compaction aborted: the input could not be compacted");
 		return {
 			compacted: 0,
 			replaced: 0
@@ -2732,11 +3539,13 @@ var EngineRunner = class EngineRunner {
 	async #compact() {
 		let compacted = 0;
 		let replaced = 0;
+		let path;
 		for (;;) {
 			this.#ensureUsable();
 			if (!this.#engine.isCompacting() && !this.#engine.compact()) return {
 				compacted,
-				replaced
+				replaced,
+				...path === void 0 ? {} : { path }
 			};
 			const { promise, resolve, reject } = Promise.withResolvers();
 			this.#compactionWaiter = {
@@ -2746,8 +3555,10 @@ var EngineRunner = class EngineRunner {
 			this.#schedule();
 			const outcome = await promise;
 			if (outcome.kind === "compactionCompleted") {
+				const { replaced: replacedSegments, path: outputPath } = outcome;
 				compacted += 1;
-				replaced += outcome.replaced;
+				replaced += replacedSegments;
+				path = outputPath;
 			} else if (outcome.kind === "compactionFailed" && outcome.skipped === void 0) throw new Error("compaction aborted: the input could not be compacted");
 		}
 	}
@@ -3063,16 +3874,43 @@ function acquireLock(directory) {
 	return acquired;
 }
 // src/messages.ts
-/** テーブル種別とスキーマの照合に使う文字列表現。カラムの順序も定義の一部である */
-function tableDefinitionOf(request) {
-	return request.type === "createTable" ? JSON.stringify({
+/**
+* JSON テーブルのスキーマを、照合に使う形にする
+*
+* 型付きのカラムの並び、payload のカラム名、Shredding するキーの並びを含める。
+* ワーカーが受け取る `createJsonTable` の依頼と、高レベル API が持つ `JsonSchema` の
+* どちらからも同じ形を作れるよう、1 つの実装にまとめる。キーの順序も、照合に使う
+* 文字列表現を等しくするために固定する。
+*/
+function jsonSchemaDefinitionPartsOf(columns, payload, shredded) {
+	return {
+		type: "createJsonTable",
+		columns,
+		payload,
+		shredded
+	};
+}
+/**
+* テーブル種別とスキーマの照合に使う値。カラムの順序も定義の一部である
+*
+* partition spec は含めない。field ID は新規登録ではまだ決まっていないため、
+* 定義には含めず、カタログにあるときだけエンジンの ID と直接照合する。
+*/
+function tableSchemaDefinitionPartsOf(request) {
+	return request.type === "createTable" ? {
 		type: request.type,
 		fields: request.fields
-	}) : JSON.stringify({
-		type: request.type,
-		columns: request.columns,
-		payload: request.payload,
-		shredded: request.shredded
+	} : jsonSchemaDefinitionPartsOf(request.columns, request.payload, request.shredded);
+}
+/** テーブル種別とスキーマの照合に使う文字列表現。partition spec は含めない */
+function tableSchemaDefinitionOf(request) {
+	return JSON.stringify(tableSchemaDefinitionPartsOf(request));
+}
+/** テーブル種別とスキーマ、partition spec の照合に使う文字列表現 */
+function tableDefinitionOf(request) {
+	return JSON.stringify({
+		...tableSchemaDefinitionPartsOf(request),
+		partition: request.partition ?? [{ transform: "hour" }]
 	});
 }
 /**
@@ -3086,38 +3924,784 @@ function fieldsExtend(current, next) {
 		return other !== void 0 && field.name === other.name && field.type === other.type && field.nullable === other.nullable;
 	});
 }
-/** 同名のテーブルが異なる定義で登録されている */
-function tableDefinitionConflict(name) {
-	return /* @__PURE__ */ new Error(`table is already open with a different definition: name=${name}`);
+/**
+* 末尾へ追加するカラムのうち、既定値の無いものの名前を返す
+*
+* `current` から `next` へ末尾へのカラム追加で広げるとき、NULL を許容しないカラムには
+* 既存の行を埋める既定値が要る。`current` の長さより後ろのカラムだけを対象にする。
+* 既定値があるかどうかは呼び出し側が判定する。
+*/
+function missingDefaultsOf(current, next, hasDefault) {
+	const missing = [];
+	for (const field of next.slice(current.length)) if (!field.nullable && !hasDefault(field.name)) missing.push(field.name);
+	return missing;
+}
+// src/base64url.ts
+/** URL-safe base64 のアルファベット */
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/** base64url の 1 文字に入るビット数のマスク (下位 6 bit) */
+const SIX_BITS = 63;
+/** 1 バイトに収めるためのマスク (下位 8 bit) */
+const BYTE_MASK = 255;
+/** URL-safe base64 の 1 文字を、6 bit の値に対応させる表 */
+const VALUES = new Map(ALPHABET.split("").map((character, index) => [character, index]));
+/**
+* 復号したバイト列を UTF-8 の文字列として読む。読めなければ undefined を返す
+*
+* `ignoreBOM: true` を指定して、先頭の U+FEFF を除去しない。既定の `ignoreBOM: false` は
+* 先頭の U+FEFF を BOM とみなして落とすため、U+FEFF で始まる文字列を往復させると
+* 別の文字列になり、書き出した表現と一致しなくなる。U+FEFF も文字列の値の一部である。
+*/
+const UTF8_DECODER = new TextDecoder("utf-8", {
+	fatal: true,
+	ignoreBOM: true
+});
+/**
+* 文字列を URL-safe base64 (パディングなし) にする
+*
+* UTF-8 のバイト列を符号化するため、Unicode も空文字列も一意な文字列になる。
+*/
+function encodeBase64Url(text) {
+	const bytes = new TextEncoder().encode(text);
+	let encoded = "";
+	for (let index = 0; index < bytes.length; index += 3) {
+		const remaining = bytes.length - index;
+		const bits = (bytes[index] ?? 0) << 16 | (remaining > 1 ? bytes[index + 1] ?? 0 : 0) << 8 | (remaining > 2 ? bytes[index + 2] ?? 0 : 0);
+		encoded += ALPHABET[bits >> 18 & SIX_BITS];
+		encoded += ALPHABET[bits >> 12 & SIX_BITS];
+		if (remaining > 1) encoded += ALPHABET[bits >> 6 & SIX_BITS];
+		if (remaining > 2) encoded += ALPHABET[bits & SIX_BITS];
+	}
+	return encoded;
+}
+/**
+* URL-safe base64 (パディングなし) の文字列を元の文字列に戻す
+*
+* 書き出した表現と一致する場合だけ受け付ける。復号できない場合は undefined を返す。
+*/
+function decodeBase64Url(encoded) {
+	if (encoded.length % 4 === 1) return;
+	const bytes = [];
+	for (let index = 0; index < encoded.length; index += 4) {
+		let bits = 0;
+		let characters = 0;
+		for (let offset = 0; offset < 4 && index + offset < encoded.length; offset += 1) {
+			const value = VALUES.get(encoded[index + offset] ?? "");
+			if (value === void 0) return;
+			bits |= value << 18 - 6 * offset;
+			characters += 1;
+		}
+		for (let offset = 0; offset < characters - 1; offset += 1) bytes.push(bits >> 16 - 8 * offset & BYTE_MASK);
+	}
+	let text;
+	try {
+		text = UTF8_DECODER.decode(new Uint8Array(bytes));
+	} catch {
+		return;
+	}
+	if (encodeBase64Url(text) !== encoded) return;
+	return text;
 }
 // src/segment_path.ts
-/** ディレクトリ名は先頭に 0 を付けず、ファイル名の連番は最低 6 桁にそろえる */
-const SEALED_SEGMENT_PATTERN = /^tables\/(?<table>[A-Za-z0-9_-]{1,64})\/partition_ms=(?<width>[1-9][0-9]{0,19})\/partition_start_ms=(?<start>0|[1-9][0-9]{0,19})\/(?<first>[0-9]{6,20})(?:-(?<last>[0-9]{6,20}))?\.parquet$/u;
-/** ディレクトリ名とファイル名に入る数値の上限 */
+/**
+* パーティションのディレクトリ名の表現。
+*
+* 時間 transform は開始時刻 (先頭に 0 を付けない 10 進数)、Int64 の identity transform は
+* `i64_` に続く Int64 の two's complement の 16 桁 16 進数、String の identity transform は
+* `s_` に続く UTF-8 の URL-safe base64 (パディングなし)、bucket transform は `bucket_` に
+* 続く 10 進数、void transform は `void`、値 transform のソースが NULL である行は `null`
+* である。
+*
+* 複数フィールドの spec では、各フィールドのコンポーネントを `.` で結合する。時間
+* transform のコンポーネントには、複合キーでは `t` の接頭辞を付ける (`t3600000.s_YWJj`)。
+* ファイル名の連番は最低 6 桁にそろえる。
+*
+* partition spec を変えたテーブルでは、spec 1 以降のディレクトリ名の先頭に `v<specId>_` が
+* 付く (`v1_t3600000.s_YWJj`)。spec 0 は既存の保存パスとの互換性のために付けない。
+*
+* 書き直した出力は、連番の範囲に続けて置き換え元の連番の範囲を
+* `-r<置き換え元の最初>-<置き換え元の最後>` の形で記録する。ここではセグメントとして
+* 認識し、置き換え元の範囲は解釈しない。
+*/
+const SEALED_SEGMENT_PATTERN = /^tables\/(?<table>[A-Za-z0-9_-]{1,64})\/p\/(?<partition>[^/]+)\/(?<first>[0-9]{6,20})(?:-(?<last>[0-9]{6,20}))?(?:-r[0-9]+-[0-9]+)*\.parquet$/u;
+/** コンポーネント 1 つの表現。複合キーのコンポーネントは、この形のどれかである */
+const COMPONENT_PATTERN = /^(?:t(?:0|[1-9][0-9]{0,19})|i64_[0-9a-f]{16}|s_[A-Za-z0-9_-]*|bucket_(?:0|[1-9][0-9]{0,9})|void|null)$/u;
+/** 単一フィールドの、各コンポーネントの表現 */
+const TIME_COMPONENT_PATTERN = /^(?:0|[1-9][0-9]{0,19})$/u;
+const IDENTITY_COMPONENT_PATTERN = /^i64_[0-9a-f]{16}$/u;
+const STRING_IDENTITY_COMPONENT_PATTERN = /^s_[A-Za-z0-9_-]*$/u;
+const BUCKET_COMPONENT_PATTERN = /^bucket_(?:0|[1-9][0-9]{0,9})$/u;
+/** パスのコンポーネントの区切り */
+const COMPONENT_SEPARATOR = ".";
+/** パスに入る数値の上限 */
 const MAX_U64 = 18446744073709551615n;
+/** bucket の値の上限 */
+const MAX_U32$1 = 4294967295n;
+/** identity transform の値の 16 進表記の桁数 */
+const IDENTITY_DIGITS = 16;
+/** パーティションのフィールドの最大の数。Rust 側の `MAX_PARTITION_FIELDS` と同じ値である */
+const MAX_PARTITION_FIELDS = 32;
+/** パーティションのディレクトリ名に付く、spec ID の接頭辞の表現 */
+const SPEC_ID_PREFIX_PATTERN = /^v(?<specId>0|[1-9][0-9]{0,9})_(?<name>.+)$/u;
 /** 確定済みセグメントとして正しい相対パスであれば、そのパーティションを返す */
 function parseSealedSegmentPath(path) {
 	const match = SEALED_SEGMENT_PATTERN.exec(path);
 	const groups = match?.groups;
 	if (match?.[0] !== path || groups === void 0) return;
-	const { table, width, start, first, last } = groups;
-	if (table === void 0 || width === void 0 || start === void 0 || first === void 0) return;
-	const partitionMs = BigInt(width);
-	const partitionStartMs = BigInt(start);
+	const { table, partition, first, last } = groups;
+	if (table === void 0 || partition === void 0 || first === void 0) return;
+	if (parseSequenceRange(first, last) === void 0) return;
+	return parsePartitionName(table, partition);
+}
+/** セグメントのファイル名の連番の範囲を解釈する */
+function parseSequenceRange(first, last) {
 	const firstSequence = BigInt(first);
 	const lastSequence = last === void 0 ? firstSequence : BigInt(last);
-	if (partitionMs > MAX_U64 || partitionStartMs > MAX_U64 || partitionStartMs % partitionMs !== 0n || lastSequence > MAX_U64 || firstSequence.toString().padStart(6, "0") !== first || last !== void 0 && (lastSequence <= firstSequence || lastSequence.toString().padStart(6, "0") !== last)) return;
+	if (lastSequence > MAX_U64 || firstSequence.toString().padStart(6, "0") !== first || last !== void 0 && (lastSequence <= firstSequence || lastSequence.toString().padStart(6, "0") !== last)) return;
 	return {
-		table,
-		partitionMs,
-		partitionStartMs
+		first: firstSequence,
+		last: lastSequence
 	};
+}
+/**
+* パーティションのディレクトリ名を解釈する
+*
+* `.` を含む名前は複合キーであり、各コンポーネントは型付きの表現でなければならない。
+* `.` を含まない名前は単一フィールドのキーであり、時間 transform のコンポーネントには
+* 接頭辞を付けない。書き出した表現と一致しない名前は受け付けない。
+*/
+function parsePartitionName(table, name) {
+	let specId = 0;
+	let remainder = name;
+	const prefix = SPEC_ID_PREFIX_PATTERN.exec(name)?.groups;
+	if (prefix?.["name"] !== void 0 && prefix["specId"] !== void 0) {
+		const parsed = Number(prefix["specId"]);
+		if (!Number.isSafeInteger(parsed) || parsed === 0 || parsed > 0xffffffff) return;
+		specId = parsed;
+		remainder = prefix["name"];
+	}
+	const components = remainder;
+	const withSpec = (fields) => specId === 0 ? {
+		table,
+		...fields
+	} : {
+		table,
+		specId,
+		...fields
+	};
+	if (name.includes(COMPONENT_SEPARATOR)) {
+		const parts = components.split(COMPONENT_SEPARATOR);
+		if (parts.length > MAX_PARTITION_FIELDS || parts.some((component) => !COMPONENT_PATTERN.test(component))) return;
+		return withSpec({});
+	}
+	if (components === "void") return withSpec({ partitionVoid: true });
+	if (components === "null") return withSpec({ partitionNull: true });
+	const identity = IDENTITY_COMPONENT_PATTERN.test(components) ? components.slice(4) : void 0;
+	if (identity !== void 0) {
+		const value = BigInt.asIntN(64, BigInt(`0x${identity}`));
+		if (BigInt.asUintN(64, value).toString(16).padStart(IDENTITY_DIGITS, "0") !== identity) return;
+		return withSpec({ partitionIdentity: value });
+	}
+	if (STRING_IDENTITY_COMPONENT_PATTERN.test(components)) {
+		const value = decodeBase64Url(components.slice(2));
+		if (value === void 0) return;
+		return withSpec({ partitionStringIdentity: value });
+	}
+	if (BUCKET_COMPONENT_PATTERN.test(components)) {
+		const bucket = components.slice(7);
+		const value = BigInt(bucket);
+		if (value > MAX_U32$1) return;
+		return withSpec({ partitionBucket: Number(value) });
+	}
+	if (!TIME_COMPONENT_PATTERN.test(components)) return;
+	return withSpec({ partitionStartMs: BigInt(components) });
+}
+/**
+* パーティションのディレクトリ名として正しいかどうかを返す
+*
+* spec ID の接頭辞を含めて確かめる。空のパーティションのディレクトリを削除してよいかの
+* 判定に使う。
+*/
+function isPartitionDirectoryName(name) {
+	return parsePartitionName("t", name) !== void 0;
+}
+// src/encryption/compact.ts
+const I16 = 4;
+const I32 = 5;
+const I64 = 6;
+const LIST = 9;
+const STRUCT = 12;
+function check(valid) {
+	if (!valid) throw new Error("invalid parquet encryption format");
+}
+function join(parts) {
+	const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+	let offset = 0;
+	for (const part of parts) {
+		bytes.set(part, offset);
+		offset += part.byteLength;
+	}
+	return bytes;
+}
+/** サイズ、位置、序数はすべて非負。ZigZag では最下位ビットが 0 になる */
+function encodeInteger(value) {
+	let remaining = value * 2;
+	check(value >= 0 && Number.isSafeInteger(remaining));
+	const bytes = [];
+	while (remaining >= 128) {
+		bytes.push(remaining % 128 + 128);
+		remaining = Math.floor(remaining / 128);
+	}
+	return Uint8Array.of(...bytes, remaining);
+}
+/**
+* 入力順にフィールドを読みながら、置換する区間だけを記録する。
+* 出力位置はページの処理後に決まるため、整数の再エンコードは finish まで遅らせる。
+*/
+var CompactEditor = class {
+	#bytes;
+	#parts = [];
+	#offset = 0;
+	#copied = 0;
+	constructor(bytes) {
+		this.#bytes = bytes;
+	}
+	get offset() {
+		return this.#offset;
+	}
+	#byte() {
+		const value = this.#bytes[this.#offset++];
+		check(value !== void 0);
+		return value;
+	}
+	#varint() {
+		let value = 0;
+		for (let scale = 1; scale <= Number.MAX_SAFE_INTEGER; scale *= 128) {
+			const byte = this.#byte();
+			value += (byte & 127) * scale;
+			check(Number.isSafeInteger(value));
+			if (byte < 128) return value;
+		}
+		throw new Error("invalid parquet varint");
+	}
+	#list() {
+		const header = this.#byte();
+		const type = header & 15;
+		const count = header >> 4 === 15 ? this.#varint() : header >> 4;
+		check((type === STRUCT || type === I32 || type === 8) && count <= this.#bytes.length - this.#offset);
+		return {
+			type,
+			count
+		};
+	}
+	/** フィールドの上位 4 ビットは直前の ID との差。VARIANT のように ID を別に書く場合もある */
+	#field(previous) {
+		const header = this.#byte();
+		const delta = header >> 4;
+		const id = delta === 0 ? this.#varint() / 2 : previous + delta;
+		check(Number.isInteger(id) && id > previous && id <= 32767);
+		return {
+			id,
+			type: header & 15
+		};
+	}
+	#skip(type, depth) {
+		check(depth <= 16);
+		switch (type) {
+			case 1:
+			case 2: return;
+			case 3:
+				this.#byte();
+				return;
+			case I16:
+			case I32:
+			case I64:
+				this.#varint();
+				return;
+			case 8: {
+				const length = this.#varint();
+				check(length <= this.#bytes.length - this.#offset);
+				this.#offset += length;
+				return;
+			}
+			case LIST: {
+				const list = this.#list();
+				for (let index = 0; index < list.count; index += 1) this.#skip(list.type, depth + 1);
+				return;
+			}
+			case STRUCT:
+				this.end(0, depth + 1);
+				return;
+			default: throw new Error("unsupported parquet field type");
+		}
+	}
+	/** 構造体の残りを読み飛ばし、終端の STOP を消費する */
+	end(previous, depth = 0) {
+		let last = previous;
+		while (this.#bytes[this.#offset] !== 0) {
+			const field = this.#field(last);
+			this.#skip(field.type, depth);
+			last = field.id;
+		}
+		this.#offset += 1;
+	}
+	/** 指定したフィールドまで読み進める。Ake は ID の昇順に書く */
+	#seek(previous, id, type) {
+		let last = previous;
+		while (this.#bytes[this.#offset] !== 0) {
+			const field = this.#field(last);
+			if (field.id === id) {
+				check(field.type === type);
+				return;
+			}
+			check(field.id < id);
+			this.#skip(field.type, 0);
+			last = field.id;
+		}
+		throw new Error("missing parquet field");
+	}
+	/** 省略可能なフィールドの有無を、読み取り位置を進めずに調べる */
+	nextIs(previous, id) {
+		if (this.#bytes[this.#offset] === 0) return false;
+		const start = this.#offset;
+		const field = this.#field(previous);
+		this.#offset = start;
+		return field.id === id;
+	}
+	/** ローグループと列のリスト。追加認証データの序数は非負の i16 に収まる必要がある */
+	structList(id) {
+		this.#seek(0, id, LIST);
+		const { type, count } = this.#list();
+		check(type === STRUCT && count <= 32768);
+		return count;
+	}
+	struct(id) {
+		this.#seek(0, id, STRUCT);
+	}
+	/** ページヘッダーの整数は i32、Footer にあるサイズと位置は i64 */
+	integer(previous, id, type) {
+		this.#seek(previous, id, type === "i32" ? I32 : I64);
+		const start = this.#offset;
+		const value = this.#varint() / 2;
+		check(Number.isInteger(value) && (type === "i64" || value <= 0x7fffffff));
+		const field = { value };
+		this.#replace(start, field);
+		return field;
+	}
+	#replace(start, replacement) {
+		this.#parts.push(this.#bytes.subarray(this.#copied, start), replacement);
+		this.#copied = this.#offset;
+	}
+	/** 構造体の末尾のフィールドを追加、または内容を照合してから取り除く */
+	suffix(field, remove) {
+		const start = this.#offset;
+		if (remove) check(field.every((byte) => this.#byte() === byte));
+		this.#replace(start, remove ? /* @__PURE__ */ new Uint8Array() : field);
+		check(this.#byte() === 0);
+	}
+	finish() {
+		const parts = this.#parts.map((part) => part instanceof Uint8Array ? part : encodeInteger(part.value));
+		parts.push(this.#bytes.subarray(this.#copied, this.#offset));
+		return join(parts);
+	}
+};
+/** ページ本体の長さだけを変更する。値が可変長なので、ヘッダーの長さ自体も変わり得る */
+function rewriteHeader(bytes, dictionary, delta) {
+	const editor = new CompactEditor(bytes.subarray(0, 64));
+	check(editor.integer(0, 1, "i32").value === (dictionary ? 2 : 0));
+	const uncompressed = editor.integer(1, 2, "i32").value;
+	const size = editor.integer(2, 3, "i32");
+	const compressed = size.value;
+	size.value += delta;
+	check(size.value >= 0 && size.value <= 0x7fffffff);
+	editor.end(3);
+	return {
+		header: editor.finish(),
+		consumed: editor.offset,
+		compressed,
+		uncompressed
+	};
+}
+const FOOTER_KEY = Uint8Array.of(92, 28, 0, 0);
+/**
+* Footer が示す順にページの出力サイズを求め、各列とローグループの位置を更新する。
+* Ake の各列は、任意の辞書ページと 1 つのデータページが隙間なく並ぶ。
+*/
+async function rewriteFooter(footer, footerOffset, decrypt, transform) {
+	const editor = new CompactEditor(footer);
+	let input = 4;
+	let output = 4;
+	const groups = editor.structList(4);
+	for (let group = 0; group < groups; group += 1) {
+		const groupStart = output;
+		let groupSize = 0;
+		const columns = editor.structList(1);
+		for (let column = 0; column < columns; column += 1) {
+			editor.struct(3);
+			const uncompressed = editor.integer(0, 6, "i64");
+			const compressed = editor.integer(6, 7, "i64");
+			const data = editor.integer(7, 9, "i64");
+			const dictionary = editor.nextIs(9, 11) ? editor.integer(9, 11, "i64") : void 0;
+			editor.end(dictionary === void 0 ? 9 : 11);
+			editor.suffix(FOOTER_KEY, decrypt);
+			const end = input + compressed.value;
+			check((dictionary?.value ?? data.value) === input && data.value < end && end <= footerOffset);
+			const columnStart = output;
+			let columnSize = 0;
+			if (dictionary !== void 0) {
+				check(input < data.value);
+				dictionary.value = output;
+				const size = await transform({
+					start: input,
+					end: data.value,
+					group,
+					column,
+					dictionary: true
+				});
+				output += size.compressed;
+				columnSize += size.uncompressed;
+			}
+			const size = await transform({
+				start: data.value,
+				end,
+				group,
+				column,
+				dictionary: false
+			});
+			data.value = output;
+			output += size.compressed;
+			input = end;
+			compressed.value = output - columnStart;
+			uncompressed.value = columnSize + size.uncompressed;
+			groupSize += uncompressed.value;
+		}
+		editor.integer(1, 2, "i64").value = groupSize;
+		if (columns > 0) editor.integer(2, 5, "i64").value = groupStart;
+		editor.integer(columns > 0 ? 5 : 2, 6, "i64").value = output - groupStart;
+		editor.suffix(Uint8Array.of(20, ...encodeInteger(group)), decrypt);
+	}
+	editor.end(4);
+	check(editor.offset === footer.length && input === footerOffset);
+	return {
+		footer: editor.finish(),
+		offset: output
+	};
+}
+// src/encryption/parquet.ts
+const PLAIN = new TextEncoder().encode("PAR1");
+const ENCRYPTED = new TextEncoder().encode("PARE");
+const MODULE_OVERHEAD = 32;
+const FILE_ID_BYTES = 8;
+const MAX_U32 = 0xffffffff;
+const MAX_ORDINAL = 32767;
+/** FileCryptoMetaData の encryption_algorithm.AES_GCM_V1.aad_file_unique だけを書く */
+function cryptoMetadata(id) {
+	const firstStruct = 28;
+	return Uint8Array.of(firstStruct, firstStruct, 40, FILE_ID_BYTES, ...id, 0, 0, 0);
+}
+function lengthBytes(length) {
+	check(length <= MAX_U32);
+	const bytes = /* @__PURE__ */ new Uint8Array(4);
+	new DataView(bytes.buffer).setUint32(0, length, true);
+	return bytes;
+}
+function lengthOf(bytes, offset) {
+	check(offset + 4 <= bytes.length);
+	return new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0, true);
+}
+/** モジュールを出力先に直接書く。長さにはモジュールごとの Nonce と認証タグを含める */
+async function sealInto(output, offset, key, aad, bytes) {
+	const [iv, encrypted] = await encrypt(key, aad, bytes);
+	output.set(lengthBytes(iv.length + encrypted.length), offset);
+	output.set(iv, offset + 4);
+	output.set(encrypted, offset + 4 + iv.length);
+	const end = offset + 4 + iv.length + encrypted.length;
+	encrypted.buffer.transfer(0);
+	return end;
+}
+/** 必ずモジュールの終端を照合してから認証する。余分なバイトも受け付けない */
+function unseal(key, aad, bytes) {
+	check(bytes.length >= MODULE_OVERHEAD && lengthOf(bytes, 0) === bytes.length - 4);
+	return decrypt(key, aad, bytes.subarray(4));
+}
+/** 先頭と末尾の Magic を照合し、Footer の開始位置を求める */
+function footerOffset(bytes, magic) {
+	check(bytes.length >= 12 && bytes.length <= MAX_U32);
+	const first = bytes.subarray(0, 4);
+	const trailer = bytes.length - 8;
+	const tail = bytes.subarray(trailer, bytes.length);
+	check(magic.every((byte, index) => first[index] === byte && tail[4 + index] === byte));
+	const start = trailer - lengthOf(tail, 0);
+	check(start >= 4);
+	return start;
+}
+/** ファイル識別子に、モジュール種別、ローグループと列の序数、データページの序数を続ける */
+function pageAad(id, page, header) {
+	check(page.group >= 0 && page.group <= MAX_ORDINAL && page.column >= 0 && page.column <= MAX_ORDINAL);
+	const aad = new Uint8Array(FILE_ID_BYTES + (page.dictionary ? 5 : 7));
+	aad.set(id);
+	const type = page.dictionary ? 3 : 2;
+	aad[FILE_ID_BYTES] = header ? type + 2 : type;
+	const view = new DataView(aad.buffer, 9);
+	view.setInt16(0, page.group, true);
+	view.setInt16(2, page.column, true);
+	return aad;
+}
+/**
+* 平文のページ 1 つを、ヘッダーと本体に分けて暗号化する。
+*
+* 出力するバイト列と、Footer に書く圧縮後・圧縮前のサイズを返す。サイズには
+* ヘッダーのモジュールも含むが、本体の暗号化で増えた分は含めない。
+*/
+async function sealPage(key, id, position, plain) {
+	const { header, consumed, compressed, uncompressed } = rewriteHeader(plain.subarray(0, Math.min(64, plain.length)), position.dictionary, MODULE_OVERHEAD);
+	check(consumed + compressed === plain.length);
+	const bytes = new Uint8Array(header.length + MODULE_OVERHEAD + compressed + MODULE_OVERHEAD);
+	let offset = await sealInto(bytes, 0, key, pageAad(id, position, true), header);
+	offset = await sealInto(bytes, offset, key, pageAad(id, position, false), plain.subarray(consumed));
+	check(offset === bytes.length);
+	return {
+		bytes,
+		compressed: header.length + MODULE_OVERHEAD + compressed + MODULE_OVERHEAD,
+		uncompressed: header.length + MODULE_OVERHEAD + uncompressed
+	};
+}
+/** 暗号化の情報、暗号化した Footer、その長さ、末尾の Magic を作る */
+async function sealFooter(key, id, footer) {
+	const metadata = cryptoMetadata(id);
+	const module = new Uint8Array(footer.length + MODULE_OVERHEAD);
+	check(await sealInto(module, 0, key, Uint8Array.of(...id, 0), footer) === module.length);
+	const length = metadata.length + module.length;
+	return {
+		chunks: [
+			metadata,
+			module,
+			join([lengthBytes(length), ENCRYPTED])
+		],
+		length
+	};
+}
+/** 平文のページを 1 つ読み取る。ページとして読めない場合は undefined を返す */
+function readPage(bytes, offset) {
+	const prefix = bytes.subarray(offset, Math.min(offset + 64, bytes.length));
+	let kind;
+	try {
+		kind = new CompactEditor(prefix).integer(0, 1, "i32").value;
+	} catch {
+		return;
+	}
+	if (kind !== 0 && kind !== 2) return;
+	const dictionary = kind === 2;
+	let compressed;
+	let consumed;
+	try {
+		({compressed, consumed} = rewriteHeader(prefix, dictionary, MODULE_OVERHEAD));
+	} catch {
+		return;
+	}
+	const end = offset + consumed + compressed;
+	if (end > bytes.length) return;
+	return {
+		end,
+		dictionary
+	};
+}
+/**
+* ローグループ単位で届く平文を、ページごとに暗号化して返す。
+*
+* エンジンは 1 回の書き込みで 1 つのローグループ (最後はローグループと Footer) を
+* 渡す。そのため書き込みの先頭でローグループの序数を進め、ページの並びから列の
+* 序数を求める。求めた序数が正しいかは、Footer が届いた時点で rewriteFooter に
+* 照合させる。セグメント全体を保持せず、ページ 1 つ分だけを余分に確保する。
+*/
+var ParquetEncryptor = class {
+	#key;
+	#id = crypto.getRandomValues(new Uint8Array(FILE_ID_BYTES));
+	/** ページとして確定していない平文。最後は Footer と末尾の長さ、Magic になる */
+	#rest;
+	/** 受け取った平文のバイト数 */
+	#plaintextBytes = 0;
+	/** 出力した暗号文のバイト数 */
+	#outputBytes = 0;
+	/** Footer の書き換えに使う、暗号化したページの情報 */
+	#pages = [];
+	/** これまでに受け取ったローグループの数 */
+	#groups = 0;
+	#group = -1;
+	#column = -1;
+	/** 直前のページが、現在の列の辞書ページだったかどうか */
+	#dictionarySeen = false;
+	#finished = false;
+	constructor(key) {
+		this.#key = key;
+	}
+	/** 受け取った平文のバイト数。書き込みの位置を照合するために使う */
+	get plaintextBytes() {
+		return this.#plaintextBytes;
+	}
+	/** 1 つのローグループ (最後はローグループと Footer) を変換し、暗号文を返す */
+	async push(bytes) {
+		if (this.#finished) throw new Error("encrypted parquet is already finished");
+		const buffered = this.#rest;
+		const start = this.#plaintextBytes - (buffered?.length ?? 0);
+		const data = buffered === void 0 ? bytes : join([buffered, bytes]);
+		this.#rest = void 0;
+		const chunks = [];
+		let offset = 0;
+		if (start === 0) {
+			check(data.length >= ENCRYPTED.length && PLAIN.every((byte, index) => data[index] === byte));
+			chunks.push(ENCRYPTED);
+			this.#outputBytes += ENCRYPTED.length;
+			offset = ENCRYPTED.length;
+		}
+		let first = true;
+		for (;;) {
+			const page = readPage(data, offset);
+			if (page === void 0) break;
+			if (first) {
+				this.#group = this.#groups;
+				this.#groups += 1;
+				this.#column = -1;
+				this.#dictionarySeen = false;
+				first = false;
+			}
+			if (page.dictionary) {
+				this.#column += 1;
+				this.#dictionarySeen = true;
+			} else {
+				if (!this.#dictionarySeen) this.#column += 1;
+				this.#dictionarySeen = false;
+			}
+			const position = {
+				group: this.#group,
+				column: this.#column,
+				dictionary: page.dictionary
+			};
+			const sealed = await sealPage(this.#key, this.#id, position, data.subarray(offset, page.end));
+			this.#pages.push({
+				...position,
+				start: start + offset,
+				compressed: sealed.compressed,
+				uncompressed: sealed.uncompressed
+			});
+			chunks.push(sealed.bytes);
+			this.#outputBytes += sealed.bytes.length;
+			offset = page.end;
+		}
+		this.#plaintextBytes = start + data.length;
+		if (offset < data.length) this.#rest = new Uint8Array(data.subarray(offset));
+		return chunks;
+	}
+	/** Footer を書き換えて末尾まで出力し、暗号文の総バイト数を返す */
+	async finish() {
+		if (this.#finished) throw new Error("encrypted parquet is already finished");
+		this.#finished = true;
+		const region = this.#rest;
+		if (region === void 0 || region.length < 12) throw new Error("encrypted parquet footer is missing");
+		const trailer = region.length - 8;
+		check(PLAIN.every((byte, index) => region[trailer + 4 + index] === byte));
+		check(lengthOf(region, trailer) === trailer);
+		const pagesEnd = this.#plaintextBytes - region.length;
+		let index = 0;
+		const layout = await rewriteFooter(region.subarray(0, trailer), pagesEnd, false, (page) => {
+			const record = this.#pages[index];
+			index += 1;
+			check(record !== void 0 && page.start === record.start && page.group === record.group && page.column === record.column && page.dictionary === record.dictionary);
+			return {
+				compressed: record.compressed,
+				uncompressed: record.uncompressed
+			};
+		});
+		check(index === this.#pages.length && layout.offset === this.#outputBytes);
+		const { chunks, length } = await sealFooter(this.#key, this.#id, layout.footer);
+		return {
+			chunks,
+			size: layout.offset + length + 8
+		};
+	}
+};
+/**
+* 暗号化したセグメントを復号する。
+*
+* 先に Footer を認証し、その配置に従って全ページを認証してから平文を返す。
+* `Uint8Array` を渡した場合は入力を書き換えず、復号したバイト列を新しく確保する。
+* `Blob` を渡した場合は、読み込んだ専用のバッファを先頭から平文で上書きする。
+*/
+async function decryptParquet(source, key) {
+	const bytes = source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
+	const start = footerOffset(bytes, ENCRYPTED);
+	const id = bytes.subarray(start + 4, start + 4 + FILE_ID_BYTES);
+	const metadata = cryptoMetadata(id);
+	check(id.length === FILE_ID_BYTES && metadata.every((byte, index) => bytes[start + index] === byte));
+	const footer = await unseal(key, Uint8Array.of(...id, 0), bytes.subarray(start + metadata.length, -8));
+	const output = source instanceof Uint8Array ? new Uint8Array(bytes.length) : bytes;
+	output.set(PLAIN);
+	let offset = PLAIN.length;
+	const layout = await rewriteFooter(footer, start, true, async (page) => {
+		const input = bytes.subarray(page.start, page.end);
+		const end = 4 + lengthOf(input, 0);
+		check(end <= input.length && end <= 96);
+		const opened = await unseal(key, pageAad(id, page, true), input.subarray(0, end));
+		const { header, consumed, compressed, uncompressed } = rewriteHeader(opened, page.dictionary, -32);
+		check(consumed === opened.length && end + compressed === input.length);
+		const body = await unseal(key, pageAad(id, page, false), input.subarray(end));
+		check(offset + header.length + body.length <= page.end);
+		output.set(header, offset);
+		output.set(body, offset + header.length);
+		const size = header.length + body.length;
+		offset += size;
+		body.buffer.transfer(0);
+		return {
+			compressed: size,
+			uncompressed: header.length + uncompressed
+		};
+	});
+	const end = layout.offset + layout.footer.length;
+	check(offset === layout.offset && end + 8 <= output.length);
+	output.set(layout.footer, offset);
+	output.set(lengthBytes(layout.footer.length), end);
+	output.set(PLAIN, end + 4);
+	return output.subarray(0, end + 8);
+}
+// src/storage/encryption.ts
+/** 検証値の平文は 1 バイトの版番号 */
+const VERSION = 1;
+/** 認証に失敗したときは、鍵の不一致とファイルの破損を区別できない */
+const BINDING_ERROR = "store encryption key mismatch or corrupted binding";
+/** 検証値が別の用途の暗号文や、同じ鍵を使う別のストアの検証値と入れ替わるのを防ぐ */
+function bindingAad(directory) {
+	return new TextEncoder().encode(`ake:store-encryption:${directory}`);
+}
+/** 暗号化を有効にする初回だけ、ストアに保存する検証値を作る */
+async function createEncryptionBinding(directory, key) {
+	validateEncryptionKey(key);
+	return new Blob(await encrypt(key, bindingAad(directory), Uint8Array.of(VERSION)));
+}
+/** 再起動時や別タブの接続時に、鍵の有無と、渡された鍵で検証値を復号できることを確かめる */
+async function verifyEncryptionBinding(directory, key, binding) {
+	if (binding === void 0) {
+		if (key !== void 0) throw new StoreEncryptionError(`store is already open without encryption: directory=${directory}`);
+		return;
+	}
+	if (key === void 0) throw new StoreEncryptionError(`store encryption key is required: directory=${directory}`);
+	validateEncryptionKey(key);
+	if (binding.size !== 29) throw new StoreEncryptionError(`${BINDING_ERROR}: directory=${directory}`);
+	const bytes = new Uint8Array(await binding.arrayBuffer());
+	let decrypted;
+	try {
+		decrypted = await decrypt(key, bindingAad(directory), bytes);
+	} catch (error) {
+		throw new StoreEncryptionError(`${BINDING_ERROR}: directory=${directory}`, { cause: error });
+	}
+	if (decrypted[0] !== VERSION) throw new StoreEncryptionError(`${BINDING_ERROR}: directory=${directory}`);
 }
 // src/storage/opfs.ts
 /** パスの区切り文字 */
 const SEPARATOR = "/";
 /** ディレクトリの取り違えを防ぐ、Iceberg カタログ名の記録 */
 const ICEBERG_CATALOG_FILE = "iceberg-catalog";
+/** 鍵の照合に使う検証値。将来の版も同じ名前にして、未対応の版を平文と誤認しないようにする */
+const ENCRYPTION_FILE = "ake-encryption";
 /** エラーが、対象の不在を表すかどうかを返す */
 function isNotFound(error) {
 	return error instanceof DOMException && error.name === "NotFoundError";
@@ -3126,12 +4710,13 @@ function isNotFound(error) {
 async function icebergCatalogBinding(directory, catalogName) {
 	try {
 		const binding = await (await directory.getFileHandle(ICEBERG_CATALOG_FILE)).getFile();
-		if (binding.size === 0) return false;
+		if (binding.size === 0) return;
 		const actual = JSON.parse(await binding.text());
+		if (typeof actual === "object" && actual !== null && "catalogName" in actual && actual.catalogName === catalogName && "encryption" in actual && actual.encryption === "AES_GCM_V1") return "encrypted";
 		if (actual !== catalogName) throw new Error(`store belongs to a different iceberg catalog: expected=${JSON.stringify(catalogName)}, actual=${JSON.stringify(actual)}`);
-		return true;
+		return "plain";
 	} catch (error) {
-		if (isNotFound(error)) return false;
+		if (isNotFound(error)) return;
 		throw error;
 	}
 }
@@ -3140,7 +4725,7 @@ function isMovable(handle) {
 	return "move" in handle && typeof handle.move === "function";
 }
 /**
-* メモリに保持する write の上限 (バイト)
+* 暗号化しない場合にメモリに保持する write の上限 (バイト)
 *
 * コミットまでは write をまとめるが、大きなローグループを書くときにメモリを保持し続けない
 * よう、この量を超えたらストリームへ書き出す。ストリームを閉じるまでファイルには
@@ -3223,6 +4808,10 @@ var OpfsStorage = class OpfsStorage {
 	#releaseLock;
 	/** 書き込みのために開いているファイル (キーはパス) */
 	#openFiles = /* @__PURE__ */ new Map();
+	/** 最初の接続で確定する。鍵なしで接続済みの状態と、未照合の状態を区別する */
+	#encryption;
+	/** 今回の起動後に暗号化して同期したファイルの物理サイズ。起動時の既存ファイルは list で分かる */
+	#encryptedSizes = /* @__PURE__ */ new Map();
 	/** FIFO に積まれた、まだ実行していない操作 */
 	#queue = [];
 	/** FIFO の操作を実行中かどうか */
@@ -3235,32 +4824,112 @@ var OpfsStorage = class OpfsStorage {
 		this.#root = root;
 		this.#releaseLock = releaseLock;
 	}
-	/** OPFS の直下にある指定した名前のディレクトリを、ストアのルートとして開く */
-	static async open(directory) {
+	/**
+	* OPFS 直下のディレクトリを開く。通常はなければ作り、移行元は既存、移行先は新規に限る。
+	* 存在の確認もディレクトリの作成も、同じストアの排他ロックを保持したまま行う。
+	*/
+	static async open(directory, mode) {
 		validateDirectory(directory);
 		const releaseLock = await acquireLock(directory);
 		if (releaseLock === "unavailable") throw new Error(`store is already open in another worker: directory=${directory}`);
 		try {
-			const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(directory, { create: true });
+			const origin = await navigator.storage.getDirectory();
+			if (mode === "new" && !await directoryIsMissing(origin, directory)) throw new Error(`store directory already exists: directory=${directory}`);
+			const root = await origin.getDirectoryHandle(directory, { create: mode !== "existing" });
 			return new OpfsStorage(root, releaseLock);
 		} catch (error) {
 			await releaseLock();
 			throw error;
 		}
 	}
-	/** Iceberg のカタログ名を、ディレクトリの排他を保持している間に記録する */
-	bindIcebergCatalog(catalogName) {
+	/** ディレクトリの排他を保持している間に、起動時や別タブから渡された鍵を照合する */
+	bindEncryption(key) {
+		return this.#enqueue(() => this.#bindEncryption(key));
+	}
+	/** FIFO の中でだけ呼ぶ。照合が失敗しても、接続済みのタブが使っている鍵は変えない */
+	async #bindEncryption(key, bindingRequired = false) {
+		const directory = this.#root.name;
+		if (this.#encryption !== void 0) {
+			if (bindingRequired && this.#encryption.binding === void 0) throw new StoreEncryptionError(`store encryption binding is missing: directory=${directory}`);
+			await verifyEncryptionBinding(directory, key, this.#encryption.binding);
+			return;
+		}
+		let handle;
+		try {
+			handle = await this.#root.getFileHandle(ENCRYPTION_FILE);
+		} catch (error) {
+			if (!isNotFound(error)) throw error;
+		}
+		let binding;
+		if (handle !== void 0) {
+			binding = await handle.getFile();
+			await verifyEncryptionBinding(directory, key, binding);
+		} else if (bindingRequired) throw new StoreEncryptionError(`store encryption binding is missing: directory=${directory}`);
+		else if (key !== void 0) {
+			const entries = [];
+			await OpfsStorage.#walk(this.#root, "", entries);
+			const existing = entries.find(({ path }) => path.endsWith(".parquet"));
+			if (existing !== void 0) throw new StoreEncryptionError(`cannot enable encryption on a store with existing segments: directory=${directory}, path=${existing.path}`);
+			binding = await createEncryptionBinding(directory, key);
+			await this.#saveEncryptionBinding(binding);
+		}
+		this.#encryption = {
+			key,
+			binding
+		};
+	}
+	/**
+	* 検証値を一時ファイルへ書いてから確定させる
+	*
+	* 確定名で書きかけが残ると、壊れた検証値は上書きされず、ストアを開けなくなる。
+	* そのため書きかけは確定名で読ませず、失敗したときは一時ファイルも残さないようにする。
+	*/
+	async #saveEncryptionBinding(binding) {
+		const handle = await this.#root.getFileHandle(`${ENCRYPTION_FILE}.tmp`, { create: true });
+		try {
+			if (!isMovable(handle)) throw new Error("FileSystemFileHandle.move is not supported in this browser");
+			const stream = await handle.createWritable();
+			try {
+				await stream.write(binding);
+				await stream.close();
+			} catch (error) {
+				await stream.abort().catch(() => {});
+				throw error;
+			}
+			await handle.move(this.#root, ENCRYPTION_FILE);
+		} catch (error) {
+			await this.#root.removeEntry(`${ENCRYPTION_FILE}.tmp`).catch(() => {});
+			throw error;
+		}
+	}
+	/** ディレクトリの排他を保持している間にカタログ名と鍵を照合し、両方の確認後に記録する */
+	bindIcebergCatalog(catalogName, key) {
 		return this.#enqueue(async () => {
-			if (!await icebergCatalogBinding(this.#root, catalogName)) {
+			const mode = await icebergCatalogBinding(this.#root, catalogName);
+			await this.#bindEncryption(key, mode === "encrypted");
+			if (mode === void 0 || mode === "plain" && key !== void 0) {
+				const binding = key === void 0 ? catalogName : {
+					catalogName,
+					encryption: "AES_GCM_V1"
+				};
 				const stream = await (await this.#root.getFileHandle(ICEBERG_CATALOG_FILE, { create: true })).createWritable();
 				try {
-					await stream.write(JSON.stringify(catalogName));
+					await stream.write(JSON.stringify(binding));
 					await stream.close();
 				} catch (error) {
 					await stream.abort().catch(() => {});
 					throw error;
 				}
 			}
+		});
+	}
+	/** 移行元のカタログ名と鍵を照合する。空のストアでも、記録や検証値を新しく作らない */
+	verifyIcebergCatalog(catalogName, key) {
+		return this.#enqueue(async () => {
+			const mode = await icebergCatalogBinding(this.#root, catalogName);
+			if (mode === void 0) throw new Error("store iceberg catalog binding is missing");
+			if (mode === "plain" && key !== void 0) throw new StoreEncryptionError(`store is not encrypted: catalog=${catalogName}`);
+			await this.#bindEncryption(key, mode === "encrypted");
 		});
 	}
 	/**
@@ -3291,6 +4960,10 @@ var OpfsStorage = class OpfsStorage {
 	get streamWriteCalls() {
 		return this.#streamWriteCalls;
 	}
+	/** エンジンが平文のサイズで記録したセグメントだけ、公開時に物理サイズへ補正する */
+	encryptedSize(path) {
+		return this.#encryptedSizes.get(path);
+	}
 	list() {
 		return this.#enqueue(async () => {
 			const entries = [];
@@ -3300,6 +4973,7 @@ var OpfsStorage = class OpfsStorage {
 	}
 	create(path) {
 		return this.#enqueue(async () => {
+			if (this.#encryption === void 0) await this.#bindEncryption();
 			const { directories, name } = splitPath(path);
 			const directory = await this.#directory(directories, true);
 			const handle = await directory.getFileHandle(name, { create: true });
@@ -3307,12 +4981,15 @@ var OpfsStorage = class OpfsStorage {
 			if (existing?.stream !== void 0) await existing.stream.abort();
 			this.#openFiles.delete(path);
 			const stream = await handle.createWritable({ keepExistingData: false });
+			const key = this.#encryption?.key;
 			this.#openFiles.set(path, {
 				directory,
 				handle,
 				stream,
 				pending: [],
-				pendingBytes: 0
+				pendingBytes: 0,
+				encryptor: key === void 0 ? void 0 : new ParquetEncryptor(key),
+				encryptedBytes: 0
 			});
 		});
 	}
@@ -3322,9 +4999,15 @@ var OpfsStorage = class OpfsStorage {
 			if (file?.stream === void 0) throw new Error(`file is not open for writing: path=${path}`);
 			const { buffer } = bytes;
 			if (!(buffer instanceof ArrayBuffer)) throw new TypeError(`bytes must not be backed by a shared buffer: path=${path}`);
+			const view = new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength);
+			if (file.encryptor !== void 0) {
+				if (offset !== file.encryptor.plaintextBytes) throw new RangeError(`encrypted segment must be written sequentially: path=${path}, expected=${file.encryptor.plaintextBytes}, actual=${offset}`);
+				await this.#writeEncrypted(file, await file.encryptor.push(view));
+				return;
+			}
 			file.pending.push({
 				offset,
-				bytes: new Uint8Array(buffer, bytes.byteOffset, bytes.byteLength)
+				bytes: view
 			});
 			file.pendingBytes += bytes.byteLength;
 			if (file.pendingBytes >= MAX_PENDING_WRITE_BYTES) await this.#flush(file);
@@ -3334,11 +5017,33 @@ var OpfsStorage = class OpfsStorage {
 		return this.#enqueue(async () => {
 			const file = this.#openFiles.get(path);
 			if (file?.stream === void 0) throw new Error(`file is not open for writing: path=${path}`);
-			await this.#flush(file);
 			const { stream } = file;
+			let encryptedSize;
+			if (file.encryptor === void 0) await this.#flush(file);
+			else {
+				const { chunks, size } = await file.encryptor.finish();
+				await this.#writeEncrypted(file, chunks);
+				if (size !== file.encryptedBytes) throw new Error(`encrypted segment size mismatch: path=${path}, expected=${size}, actual=${file.encryptedBytes}`);
+				encryptedSize = BigInt(size);
+			}
 			await stream.close();
 			file.stream = void 0;
+			if (encryptedSize !== void 0) this.#encryptedSizes.set(path, encryptedSize);
 		});
+	}
+	/** 暗号化したバイト列を、書き出し済みの位置の続きへ書き込む */
+	async #writeEncrypted(file, chunks) {
+		const { stream } = file;
+		if (stream === void 0) throw new Error("file is not open for writing");
+		for (const chunk of chunks) {
+			this.#streamWriteCalls += 1;
+			await stream.write({
+				type: "write",
+				position: file.encryptedBytes,
+				data: chunk
+			});
+			file.encryptedBytes += chunk.byteLength;
+		}
 	}
 	rename(from, to) {
 		return this.#enqueue(async () => {
@@ -3352,25 +5057,40 @@ var OpfsStorage = class OpfsStorage {
 			if (!isMovable(file.handle)) throw new Error("FileSystemFileHandle.move is not supported in this browser");
 			await file.handle.move(file.directory, target.name);
 			this.#openFiles.delete(from);
+			const size = this.#encryptedSizes.get(from);
+			if (size !== void 0) {
+				this.#encryptedSizes.delete(from);
+				this.#encryptedSizes.set(to, size);
+			}
 		});
 	}
 	/**
 	* パスが指すファイルを File として返す
 	*
-	* File はファイル全体をメモリへ読み込まずに扱えるため、DuckDB-Wasm などへそのまま
-	* 登録できる。確定済みのセグメントに対してだけ呼ばれる。返す File は呼び出した時点の
-	* ファイルの状態を表す。その後にファイルが削除されると、読めなくなることがある。
+	* 既定では暗号文もそのまま返す。復号を求められた場合だけ、暗号化したセグメント全体を
+	* メモリへ読み込み、復号した File を作る。確定済みのセグメントに対してだけ呼ばれる。
+	* OPFS の File は呼び出した時点の状態を表し、ファイルが削除されると読めなくなることがある。
 	*
 	* 根拠: File System Standard (Living Standard) の 2.3.1 節 "The getFile() method"。
 	* Living Standard であり、将来変更される可能性がある。
 	*/
-	getFile(path) {
-		return this.#enqueue(() => this.#fileOf(path));
+	getFile(path, decrypt = false) {
+		return this.#enqueue(async () => {
+			const file = await this.#fileOf(path);
+			const key = this.#encryption?.key;
+			if (!decrypt || key === void 0) return file;
+			const bytes = await decryptParquet(file, key);
+			return new File([bytes], file.name, {
+				type: file.type,
+				lastModified: file.lastModified
+			});
+		});
 	}
 	read(path) {
 		return this.#enqueue(async () => {
 			const file = await this.#fileOf(path);
-			return new Uint8Array(await file.arrayBuffer());
+			const key = this.#encryption?.key;
+			return key === void 0 ? new Uint8Array(await file.arrayBuffer()) : decryptParquet(file, key);
 		});
 	}
 	delete(path) {
@@ -3382,9 +5102,9 @@ var OpfsStorage = class OpfsStorage {
 			try {
 				await (await this.#directory(directories, false)).removeEntry(name);
 			} catch (error) {
-				if (isNotFound(error)) return;
-				throw error;
+				if (!isNotFound(error)) throw error;
 			}
+			this.#encryptedSizes.delete(path);
 		});
 	}
 	/** 確定済みのファイルを消した後、空になったパーティションだけを掃除する */
@@ -3392,7 +5112,7 @@ var OpfsStorage = class OpfsStorage {
 		return this.#enqueue(async () => {
 			const { directories } = splitPath(path);
 			const name = directories.pop();
-			if (directories.length !== 3 || name === void 0 || !name.startsWith("partition_start_ms=")) return;
+			if (directories.length !== 3 || directories[2] !== "p" || name === void 0 || !isPartitionDirectoryName(name)) return;
 			try {
 				await (await this.#directory(directories, false)).removeEntry(name);
 			} catch {}
@@ -3412,10 +5132,10 @@ var OpfsStorage = class OpfsStorage {
 			try {
 				directory = await this.#directory(directories, false);
 			} catch (error) {
-				if (isNotFound(error)) return;
-				throw error;
+				if (!isNotFound(error)) throw error;
 			}
-			await removeDirectory(directory, name);
+			if (directory !== void 0) await removeDirectory(directory, name);
+			for (const encryptedPath of this.#encryptedSizes.keys()) if (encryptedPath.startsWith(prefix)) this.#encryptedSizes.delete(encryptedPath);
 		});
 	}
 	/**
@@ -3442,6 +5162,8 @@ var OpfsStorage = class OpfsStorage {
 					await file.stream?.abort();
 				}));
 				this.#openFiles.clear();
+				this.#encryption = void 0;
+				this.#encryptedSizes.clear();
 				const failure = results.find((result) => result.status === "rejected");
 				await this.#releaseLock();
 				if (failure !== void 0) throw failure.reason instanceof Error ? failure.reason : new Error(String(failure.reason));
@@ -3595,6 +5317,32 @@ function nameOf(error) {
 var RetentionConflictError = class extends Error {
 	name = "RetentionConflictError";
 };
+/**
+* 共有しているエンジンの既存の登録を、受け取ったスキーマで広げられない
+*
+* 同じテーブル種別で、末尾へのカラム追加になっていない場合と、末尾へのカラム追加で
+* NULL を許容しないカラムに既定値が無い場合に投げる。エンジンは変更しない。
+*/
+var SchemaMismatchRequestError = class extends Error {
+	name = "SchemaMismatchRequestError";
+};
+/**
+* 共有しているエンジンの既存の登録と、受け取った partition spec が違う
+*
+* スキーマの不一致とは区別する。エンジンは変更しない。
+*/
+var PartitionSpecMismatchRequestError = class extends Error {
+	name = "PartitionSpecMismatchRequestError";
+};
+/**
+* 共有しているエンジンに、同じ名前の別の種別のテーブルが登録されている
+*
+* スカラーカラムのテーブルと JSON テーブルは、同じ名前で共存できない。スキーマや
+* partition spec の不一致とは区別できるよう、専用のエラーにする。エンジンは変更しない。
+*/
+var TableKindMismatchRequestError = class extends Error {
+	name = "TableKindMismatchRequestError";
+};
 /** 開いているストア。開いているタブがない間は undefined */
 let store;
 /** タブへメッセージを送る */
@@ -3612,14 +5360,14 @@ function reportStorageError(clients, error, path) {
 	for (const client of clients.keys()) respond(client, event);
 }
 /** エンジンを起動し、ストアを開く */
-async function start(request, retention) {
+async function start(request, retention, encryption) {
 	const response = await fetch(request.wasmUrl);
 	if (!response.ok) throw new Error(`wasm could not be fetched: url=${request.wasmUrl}, status=${response.status}`);
 	const wasm = await response.arrayBuffer();
 	const storage = await OpfsStorage.open(request.directory);
 	const { options } = request;
-	if (request.icebergCatalogName !== void 0) try {
-		await storage.bindIcebergCatalog(request.icebergCatalogName);
+	try {
+		await (request.icebergCatalogName === void 0 ? storage.bindEncryption(encryption) : storage.bindIcebergCatalog(request.icebergCatalogName, encryption));
 	} catch (error) {
 		try {
 			await storage.close();
@@ -3627,11 +5375,11 @@ async function start(request, retention) {
 		throw error;
 	}
 	const clients = /* @__PURE__ */ new Map();
-	const partitionMs = options.partitionMs ?? 36e5;
 	const snapshotLock = snapshotLockName(request.directory);
 	const deleteGuard = (operation) => navigator.locks.request(snapshotLock, { mode: "exclusive" }, operation);
-	const wallMs = Date.now();
+	const wallMs = Date.now() + request.initialWallOffsetMs;
 	const monotonicMs = Math.floor(performance.now());
+	const clockOffset = { ms: 0 };
 	const engineOptions = {
 		...options,
 		initialClock: {
@@ -3659,7 +5407,7 @@ async function start(request, retention) {
 				table: dropped.table,
 				segments: dropped.segments,
 				bytes: dropped.bytes,
-				droppedBeforeMs: dropped.partitionStartMs + partitionMs
+				droppedBeforeMs: dropped.partitionEndMs
 			});
 		},
 		onPartitionDropFailed: (failed) => {
@@ -3668,13 +5416,13 @@ async function start(request, retention) {
 				table: failed.table,
 				segments: failed.segments,
 				bytes: failed.bytes,
-				droppedBeforeMs: failed.partitionStartMs + partitionMs
+				droppedBeforeMs: failed.partitionEndMs
 			});
 		}
 	}, deleteGuard);
 	const timer = setInterval(() => {
 		try {
-			runner.tick(performance.now());
+			runner.tick(performance.now() + clockOffset.ms);
 		} catch (error) {
 			clearInterval(timer);
 			runner.fail(/* @__PURE__ */ new Error(`engine tick failed: ${messageOf(error)}`));
@@ -3696,9 +5444,11 @@ async function start(request, retention) {
 			wallMs,
 			monotonicMs
 		},
+		clockOffset,
 		timer,
 		clients,
 		tables: /* @__PURE__ */ new Map(),
+		compactionQueue: Promise.resolve(),
 		closed: false
 	};
 }
@@ -3751,12 +5501,15 @@ function bindIcebergSettings(current, request) {
 * ストアの排他は、エンジンが起動している間ずっとこのワーカーが保持しているため、この
 * 検査の間に別のカタログの GC が同じディレクトリを削除することはない。
 *
-* 一度確かめた後は、同じカタログの接続では読み直さない。
+* 一度確かめた後は、同じカタログの接続では名前を読み直さない。鍵は接続ごとに照合する。
 */
-async function bindIcebergCatalog(current, request) {
+async function bindIcebergCatalog(current, request, encryption) {
 	const catalogName = request.icebergCatalogName;
-	if (catalogName === void 0 || current.icebergCatalogName === catalogName) return;
-	await current.storage.bindIcebergCatalog(catalogName);
+	if (catalogName === void 0 || current.icebergCatalogName === catalogName) {
+		await current.storage.bindEncryption(encryption);
+		return;
+	}
+	await current.storage.bindIcebergCatalog(catalogName, encryption);
 	current.icebergCatalogName = catalogName;
 }
 /**
@@ -3776,25 +5529,45 @@ function watchClient(port, clientLock) {
 	};
 	watch();
 }
+/**
+* テスト用に時計を進める
+*
+* エンジンの単調時計を進め、パーティションの切り替えと保持期間によるドロップを進める。
+* 公開 API には出さず、E2E テストからだけ使う。
+*/
+async function advanceClock(current, request) {
+	if (!Number.isSafeInteger(request.ms) || request.ms < 0) throw new RangeError(`invalid clock advance: expected a non-negative safe integer`);
+	current.clockOffset.ms += request.ms;
+	current.runner.tick(performance.now() + current.clockOffset.ms);
+	await current.runner.pump();
+	return { kind: "done" };
+}
 /** ストアを開く。エンジンが起動済みであれば、それを共有する */
 async function open(port, request) {
-	if (request.protocolVersion !== 7) throw new Error("incompatible store worker: reload the application with matching assets");
+	if (request.protocolVersion !== 22) throw new Error("incompatible store worker: reload the application with matching assets");
 	if (store?.clients.has(port) === true) throw new Error("store is already open in this tab");
+	const bytes = request.encryption;
+	let encryption;
+	try {
+		encryption = bytes === void 0 ? void 0 : await importEncryptionKey(bytes);
+	} finally {
+		bytes?.fill(0);
+	}
 	const retention = request.retention === false ? void 0 : request.retention;
-	if (store === void 0) store = await start(request, retention);
+	if (store === void 0) store = await start(request, retention, encryption);
 	else {
 		ensureSameOptions(store, request);
 		const expected = JSON.stringify(store.retention ?? false);
 		const actual = JSON.stringify(retention ?? false);
 		if (request.retention !== void 0 && expected !== actual) throw new RetentionConflictError(`store retention differs from the already open store: expected=${expected}, actual=${actual}`);
-		await bindIcebergCatalog(store, request);
+		await bindIcebergCatalog(store, request, encryption);
 		bindIcebergSettings(store, request);
 	}
 	store.clients.set(port, /* @__PURE__ */ new Set());
 	watchClient(port, request.clientLock);
 	return {
 		kind: "opened",
-		protocolVersion: 7,
+		protocolVersion: 22,
 		startupExpiryCandidates: store.startupExpiryCandidates,
 		retention: store.retention
 	};
@@ -3804,41 +5577,229 @@ function openStore(port) {
 	if (store?.clients.has(port) !== true) throw new Error("store is not open");
 	return store;
 }
+/** パーティションを省略したときの、既定の時間 transform */
+const DEFAULT_PARTITION = [{ transform: "hour" }];
 /**
-* テーブルを作る。同じ定義で作成済みであれば、何もしない
+* 登録済みのスカラーカラムのテーブルと、登録しようとしている partition spec の履歴が
+* 同じであることを確かめる
 *
-* 複数のタブが同じテーブルを使うためである。違う定義で作成済みの場合は例外を投げる。
+* 現在の spec だけでなく、spec の履歴全体と現在の spec ID を照合する。現在の spec が
+* 同じでも履歴が違うテーブルは、古いデータの spec ID を説明できないため、別の定義として
+* 拒否する。スキーマの不一致とは区別できるよう、専用のエラーにする。スキーマの不一致と
+* partition spec の不一致が同時にある場合は、呼び出し側がスキーマの不一致を先に判定する。
+* この関数は、スキーマの不一致が無いことを確かめた後で呼ばれる。
+*
+* JSON テーブルは partition spec を変更できず、登録し直すときも spec が同じであること
+* だけを確かめるため、この関数は使わない。
+*/
+function ensureSamePartitionHistory(existing, partitions, defaultSpecId, name) {
+	if (existing.defaultSpecId !== defaultSpecId || existing.partitions.length !== partitions.length) throw partitionSpecMismatch(name);
+	for (const [index, existingSpec] of existing.partitions.entries()) {
+		const requestedSpec = partitions[index];
+		if (requestedSpec === void 0 || !isSamePartitionDefinition(existingSpec, requestedSpec)) throw partitionSpecMismatch(name);
+	}
+}
+/**
+* 登録済みの履歴が、依頼の履歴の先頭と一致することを確かめる
+*
+* カタログの履歴が別のタブによって末尾へ伸びた場合、既存の履歴は依頼の履歴の先頭と
+* 一致し、現在の spec も変わらない。この場合は同じテーブルとして再利用し、登録の履歴
+* だけを新しいものへ更新する。既存の spec が変わった場合や履歴が縮んだ場合は拒否する。
+* エンジンの履歴はここでは変えない。現在の spec を変えずに履歴だけを足す操作を
+* エンジンは持たないため、履歴がずれた状態で spec を変えようとしたときは、上位の
+* ストアがエンジンの履歴との不一致として拒否する。
+*/
+function ensurePartitionHistoryExtends(existing, partitions, defaultSpecId, name) {
+	if (existing.defaultSpecId !== defaultSpecId || existing.partitions.length > partitions.length) throw partitionSpecMismatch(name);
+	for (const [index, existingSpec] of existing.partitions.entries()) {
+		const requestedSpec = partitions[index];
+		if (requestedSpec === void 0 || !isSamePartitionDefinition(existingSpec, requestedSpec)) throw partitionSpecMismatch(name);
+	}
+}
+/**
+* 登録の依頼から partition spec の履歴を組み立てる
+*
+* 履歴が省略された場合は、現在の spec だけの履歴として扱う。JSON テーブルは履歴を
+* 持たないため、現在の spec だけの履歴にする。現在の spec ID が履歴の範囲にあり、
+* 履歴の現在の spec が依頼の partition と一致することを確かめる。一致しない依頼で
+* エンジンの履歴を作ると、metadata.json の default-spec-id と食い違うためである。
+*/
+function requestedPartitionHistory(request, partition) {
+	if (request.type === "createJsonTable") return {
+		specs: [partition],
+		currentSpecId: 0
+	};
+	const specs = request.partitions ?? [partition];
+	const currentSpecId = request.defaultSpecId ?? specs.length - 1;
+	const current = specs[currentSpecId];
+	if (!Number.isSafeInteger(currentSpecId) || current === void 0 || !isSamePartitionDefinition(current, partition)) throw new RangeError(`invalid partition spec history: table=${request.name}, defaultSpecId=${String(request.defaultSpecId)}, specs=${specs.length}`);
+	return {
+		specs,
+		currentSpecId
+	};
+}
+/** 登録済みのテーブルと、受け取った partition spec が違うことを伝えるエラーを作る */
+function partitionSpecMismatch(name) {
+	return new PartitionSpecMismatchRequestError(`partition spec does not match the engine: table=${name}`);
+}
+/** 登録済みのテーブルと、受け取ったスキーマが違うことを伝えるエラーを作る */
+function schemaMismatch(name, missing = []) {
+	return new SchemaMismatchRequestError(`schema does not match the engine: table=${name}${missing.length === 0 ? "" : `, missingDefaults=${JSON.stringify(missing)}`}`);
+}
+/** 共有しているエンジンに、同じ名前の別の種別のテーブルが登録されていることを伝える */
+function tableKindMismatch(name) {
+	return new TableKindMismatchRequestError(`table kind does not match the engine: table=${name}`);
+}
+/**
+* テーブルを作る。同じ定義で、かつ fieldIds が共有エンジンの既存の ID と互換であれば何もしない
+*
+* 複数のタブが同じテーブルを使うためである。違う定義で作成済みの場合は、テーブル種別の
+* 衝突、partition spec の不一致、スキーマの不一致を区別して拒否する。末尾へのカラム
+* 追加でエンジンのスキーマを広げた場合は、その事実を真として返す。エンジンは旧スキーマの
+* 開いているセグメントを確定させるため、高レベル API は commit 時にそのセグメントを
+* 新しいスキーマで書き直す必要がある。
+*
+* スキーマの不一致と partition spec の不一致が同時にある場合は、スキーマの不一致を先に
+* 返す。スキーマはテーブルの同一性を決める基本の定義であり、カタログとの照合もスキーマを
+* 先に行うため、エンジンの登録との照合でも順序をそろえる。どちらの不一致でも、エンジンは
+* 変更しない。定義が同じでも fieldIds が共有エンジンの現在の ID と互換でなければ、
+* スキーマの不一致として拒否する。
 */
 function createTable(current, request) {
 	const definition = tableDefinitionOf(request);
+	const schemaDefinition = tableSchemaDefinitionOf(request);
+	const partition = request.partition ?? DEFAULT_PARTITION;
+	const history = requestedPartitionHistory(request, partition);
 	const existing = current.tables.get(request.name);
+	const { fieldIds } = request;
 	if (existing !== void 0) {
-		if (existing.definition === definition) return;
-		if (request.type === "createTable" && existing.fields !== void 0 && fieldsExtend(existing.fields, request.fields)) {
-			current.runner.alterTable(request.name, request.fields);
-			current.tables.set(request.name, {
-				definition,
-				fields: request.fields
-			});
-			return;
+		if (existing.type !== request.type) throw tableKindMismatch(request.name);
+		if (fieldIds !== void 0 && !compatibleFieldIds(current.runner.fieldIdsOf(request.name), fieldIds)) throw schemaMismatch(request.name);
+		switch (request.type) {
+			case "createTable": {
+				if (existing.type !== "createTable") throw tableKindMismatch(request.name);
+				if (existing.schemaDefinition === schemaDefinition) {
+					ensurePartitionHistoryExtends(existing, history.specs, history.currentSpecId, request.name);
+					if (existing.definition !== definition) throw partitionSpecMismatch(request.name);
+					current.tables.set(request.name, {
+						...existing,
+						partition,
+						partitions: history.specs,
+						defaultSpecId: history.currentSpecId
+					});
+					return false;
+				}
+				if (!fieldsExtend(existing.fields, request.fields)) throw schemaMismatch(request.name);
+				const missing = missingDefaultsOf(existing.fields, request.fields, (column) => request.defaults !== void 0 && hasDefaultValue(request.defaults, column));
+				if (missing.length > 0) throw schemaMismatch(request.name, missing);
+				ensureSamePartitionHistory(existing, history.specs, history.currentSpecId, request.name);
+				current.runner.alterTable(request.name, fieldIds === void 0 ? request.fields : registrationFieldsOf(request.fields, fieldIds));
+				current.tables.set(request.name, {
+					type: "createTable",
+					definition,
+					schemaDefinition,
+					fields: request.fields,
+					extensionDefaults: mergeDefaults(existing.extensionDefaults ?? {}, request.defaults ?? {}),
+					partition,
+					partitions: history.specs,
+					defaultSpecId: history.currentSpecId
+				});
+				return true;
+			}
+			case "createJsonTable":
+				if (existing.definition === definition) return false;
+				if (existing.schemaDefinition !== schemaDefinition) throw schemaMismatch(request.name);
+				throw partitionSpecMismatch(request.name);
 		}
-		throw tableDefinitionConflict(request.name);
 	}
 	if (request.type === "createTable") {
-		current.runner.createTable(request.name, request.fields);
+		const fields = fieldIds === void 0 ? request.fields : registrationFieldsOf(request.fields, fieldIds);
+		if (request.partitions === void 0) current.runner.createTable(request.name, fields, partition, fieldIds?.partitionColumnId);
+		else current.runner.createTableWithHistory(request.name, fields, request.partitions, history.currentSpecId, fieldIds?.partitionColumnId);
 		current.tables.set(request.name, {
+			type: "createTable",
 			definition,
-			fields: request.fields
+			schemaDefinition,
+			fields: request.fields,
+			partition,
+			partitions: history.specs,
+			defaultSpecId: history.currentSpecId
 		});
 	} else {
-		current.runner.createJsonTable(request.name, request.columns, request.payload, request.shredded);
-		current.tables.set(request.name, { definition });
+		current.runner.createJsonTable(request.name, request.columns, request.payload, request.shredded, partition, fieldIds?.fields.map((field) => field.id), fieldIds?.partitionColumnId);
+		current.tables.set(request.name, {
+			type: "createJsonTable",
+			definition,
+			schemaDefinition,
+			...request.partition === void 0 ? {} : { partition }
+		});
 	}
+	return false;
+}
+/**
+* テーブルの partition spec を変更する
+*
+* エンジンは開いているセグメントを確定し、以降の追加を新しい spec で書く。同じワーカーを
+* 共有するタブのために、登録している現在の spec も新しいものへ置き換える。
+*/
+function alterPartition(current, request) {
+	const existing = current.tables.get(request.name);
+	if (existing === void 0) throw new RangeError(`unknown table: name=${request.name}`);
+	const specId = current.runner.alterPartition(request.name, request.partition);
+	if (existing.type === "createTable") {
+		const history = current.runner.partitionSpecs(request.name);
+		if (history.currentSpecId !== specId) throw new Error(`partition spec history changed unexpectedly: table=${request.name}, expected=${specId}, actual=${history.currentSpecId}`);
+		current.tables.set(request.name, {
+			...existing,
+			definition: tableDefinitionOf({
+				type: "createTable",
+				name: request.name,
+				fields: existing.fields,
+				partition: request.partition
+			}),
+			partition: request.partition,
+			partitions: history.specs,
+			defaultSpecId: history.currentSpecId
+		});
+	}
+	return specId;
+}
+/**
+* 手動のコンパクションと書き換えを、依頼された順に 1 つずつ実行する
+*
+* エンジンは進行中のコンパクションの完了を待つ処理を共有するため、別の依頼が進行中に
+* 来ると、その依頼の結果を自分の結果として受け取ることがある。共有しているワーカーでは
+* 別のタブからも依頼が来るため、ワーカーで直列化し、それぞれの依頼が自分の結果だけを
+* 受け取るようにする。
+*/
+async function serializeCompaction(current, operation) {
+	const previous = current.compactionQueue;
+	const { promise: release, resolve } = Promise.withResolvers();
+	current.compactionQueue = (async () => {
+		await previous;
+		await release;
+	})();
+	await previous;
+	try {
+		return await operation();
+	} finally {
+		resolve();
+	}
+}
+/**
+* テーブルの partition spec の履歴と、現在の spec ID を返す
+*
+* エンジンはタブ間で共有されるため、別のタブが spec を変更すると、このタブが持つ履歴は
+* 古くなる。カタログを更新する側が、エンジンを変更する前に照合するために使う。
+*/
+function partitionSpecs(current, request) {
+	return current.runner.partitionSpecs(request.name);
 }
 /** 行を追加する。追加できなかった場合は、捨てた行数をタブへ知らせる */
 function append(port, request) {
 	try {
-		if (openStore(port).runner.append(request.table, request.columns, performance.now()) === "backpressure") respond(port, {
+		const current = openStore(port);
+		if (current.runner.append(request.table, request.columns, performance.now() + current.clockOffset.ms) === "backpressure") respond(port, {
 			type: "dropped",
 			table: request.table,
 			rows: request.rowCount,
@@ -3861,7 +5822,8 @@ function append(port, request) {
 */
 function appendJson(port, request) {
 	try {
-		const result = openStore(port).runner.appendJsonEncoded(request.table, request.data, request.lengths, performance.now());
+		const current = openStore(port);
+		const result = current.runner.appendJsonEncoded(request.table, request.data, request.lengths, performance.now() + current.clockOffset.ms);
 		for (const rejected of result.rejected) respond(port, {
 			type: "dropped",
 			table: request.table,
@@ -3908,19 +5870,40 @@ function handle(port, request) {
 	switch (request.type) {
 		case "open": return open(port, request);
 		case "createTable":
-		case "createJsonTable":
-			createTable(openStore(port), request);
-			return { kind: "done" };
-		case "snapshot": return {
-			kind: "snapshot",
-			segments: openStore(port).runner.segments()
-		};
+		case "createJsonTable": {
+			const current = openStore(port);
+			const extended = createTable(current, request);
+			const registered = current.tables.get(request.name);
+			return {
+				kind: "registered",
+				fieldIds: current.runner.fieldIdsOf(request.name),
+				extended,
+				extensionDefaults: registered?.type === "createTable" ? registered.extensionDefaults : void 0,
+				startupExpiryCandidates: current.runner.startupExpiryCandidates()
+			};
+		}
+		case "snapshot": {
+			const current = openStore(port);
+			const segments = current.runner.segments();
+			for (const [index, segment] of segments.entries()) {
+				const bytes = current.storage.encryptedSize(segment.path);
+				if (bytes !== void 0) segments[index] = {
+					...segment,
+					bytes
+				};
+			}
+			return {
+				kind: "snapshot",
+				segments
+			};
+		}
+		case "advanceClock": return advanceClock(openStore(port), request);
 	}
 }
 /** ストアを開き直して別の世代から読まないよう、取得の前後で所有者を確認する */
 async function getFile(port, request) {
 	const current = openStore(port);
-	const file = await current.storage.getFile(request.path);
+	const file = await current.storage.getFile(request.path, request.decrypt);
 	if (openStore(port) !== current) throw new Error("store was closed while opening a segment");
 	return {
 		kind: "file",
@@ -4007,7 +5990,7 @@ async function deleteFiles(port, request) {
 function maintenanceClock(current) {
 	return {
 		wallMs: current.clock.wallMs,
-		elapsedMs: Math.floor(performance.now()) - current.clock.monotonicMs
+		elapsedMs: Math.floor(performance.now()) + current.clockOffset.ms - current.clock.monotonicMs
 	};
 }
 /** 操作できなかった理由をタブへ返す */
@@ -4018,6 +6001,30 @@ function respondError(port, id, error) {
 		id,
 		message,
 		code: "retentionConflict"
+	});
+	else if (error instanceof SchemaMismatchRequestError) respond(port, {
+		type: "error",
+		id,
+		message,
+		code: "schemaMismatch"
+	});
+	else if (error instanceof PartitionSpecMismatchRequestError) respond(port, {
+		type: "error",
+		id,
+		message,
+		code: "partitionSpecMismatch"
+	});
+	else if (error instanceof TableKindMismatchRequestError) respond(port, {
+		type: "error",
+		id,
+		message,
+		code: "tableKindMismatch"
+	});
+	else if (error instanceof StoreEncryptionError) respond(port, {
+		type: "error",
+		id,
+		message,
+		code: "encryption"
 	});
 	else respond(port, {
 		type: "error",
@@ -4080,22 +6087,40 @@ async function dispatch(port, request) {
 				});
 				break;
 			}
-			case "compact":
+			case "compact": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.compact()
+					result: await serializeCompaction(current, () => current.runner.compact())
 				}));
 				break;
-			case "rewrite":
+			}
+			case "rewrite": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.rewrite(request.tables, request.lineage)
+					result: await serializeCompaction(current, () => current.runner.rewrite(request.tables, request.lineage, request.minSegments))
 				}));
 				break;
-			case "rewriteSegments":
+			}
+			case "rewriteSegments": {
+				const current = openStore(port);
 				reply(port, request.id, async () => ({
 					kind: "compacted",
-					result: await openStore(port).runner.rewriteSegments(request.table, request.paths, request.fields, request.defaults, request.lineage)
+					result: await serializeCompaction(current, () => current.runner.rewriteSegments(request.table, request.paths, request.fields, request.defaults, request.lineage))
+				}));
+				break;
+			}
+			case "alterPartition":
+				reply(port, request.id, () => ({
+					kind: "alteredPartition",
+					specId: alterPartition(openStore(port), request)
+				}));
+				break;
+			case "partitionSpecs":
+				reply(port, request.id, () => ({
+					kind: "partitionSpecs",
+					...partitionSpecs(openStore(port), request)
 				}));
 				break;
 			case "finalize":
@@ -4125,10 +6150,23 @@ async function dispatch(port, request) {
 			case "getFile":
 				reply(port, request.id, () => getFile(port, request));
 				break;
+			case "inspectTable":
+				reply(port, request.id, () => {
+					const current = openStore(port);
+					const table = current.tables.get(request.name);
+					return {
+						kind: "inspectedTable",
+						tableType: table?.type,
+						extensionDefaults: table?.type === "createTable" ? table.extensionDefaults : void 0,
+						fieldIds: table === void 0 ? void 0 : current.runner.fieldIdsOf(request.name)
+					};
+				});
+				break;
 			case "open":
 			case "createTable":
 			case "createJsonTable":
-			case "snapshot": await reply(port, request.id, () => handle(port, request));
+			case "snapshot":
+			case "advanceClock": await reply(port, request.id, () => handle(port, request));
 		}
 	} catch (error) {
 		respondError(port, request.id, error);

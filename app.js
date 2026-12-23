@@ -43,8 +43,14 @@ const addYears = (s, n) => { const d = new Date(s + "T00:00:00Z"); d.setUTCFullY
 // ---------- Ake ----------
 const PRICE_SCHEMA = { symbol: "string", date: "string", open: "float64", high: "float64", low: "float64", close: "float64", volume: "float64" };
 const META_SCHEMA = { symbol: "string", basis: "string", source: "string", updated_ms: "float64" };
-const BREADTH_SCHEMA = { date: "string", b200: "float64?", b50: "float64?" };
-const EXP_SCHEMA = { id: "string", saved_ms: "float64", json: "string" };
+const BREADTH_SCHEMA = { series: "string", date: "string", b200: "float64?", b50: "float64?" };
+const EXP_SCHEMA = { kind: "string", id: "string", saved_ms: "float64", json: "string" };
+// Ake 2026.1.0-canary.7 deletes time-partitioned data 30 days after it was written, and retention cannot be turned off.
+// Tables split only by a value (identity transform) never expire, so every table here is split by a value column.
+const AKE_DIR = "cts-lab-v2", AKE_LEGACY_DIR = "cts-lab", AKE_MIGRATED = "cts-ake-v2-migrated";
+const byValue = (column) => ({ partition: { column, transform: "identity" } });
+const expKind = (id) => { const m = /^([a-z]+):/.exec(String(id)); return m ? m[1] : "exp"; };
+const LEGACY_SCHEMA = { prices: PRICE_SCHEMA, symbols: META_SCHEMA, breadth: { date: "string", b200: "float64?", b50: "float64?" }, experiments: { id: "string", saved_ms: "float64", json: "string" } };
 
 // each step gets a deadline so a stalled browser API cannot freeze the page
 const within = (ms, pr, label) => Promise.race([pr, new Promise((_, ng) => setTimeout(() => ng(new Error(label + " が " + ms / 1000 + " 秒たっても終わりません")), ms))]);
@@ -130,15 +136,17 @@ async function openAke() {
     renderAkeInfo();
     const { Store } = await within(10000, import("./ake/index-classic.js"), "Ake の読み込み");
     state.Store = Store;
-    const store = await within(10000, Store.open({ directory: "cts-lab", autoCommitIntervalMs: 2000 }), "Ake のストアを開く処理");
+    const store = await within(10000, Store.open({ directory: AKE_DIR }), "Ake のストアを開く処理");
     store.onStorageError = (e) => toast("保存に失敗しました：" + (e && e.name));
     state.store = store;
     state.t = await within(10000, (async () => ({
-      prices: await store.table("prices", PRICE_SCHEMA),
-      meta: await store.table("symbols", META_SCHEMA),
-      breadth: await store.table("breadth", BREADTH_SCHEMA),
-      exps: await store.table("experiments", EXP_SCHEMA),
+      prices: await store.openTable("prices", PRICE_SCHEMA, byValue("symbol")),
+      meta: await store.openTable("symbols", META_SCHEMA, byValue("symbol")),
+      breadth: await store.openTable("breadth", BREADTH_SCHEMA, byValue("series")),
+      exps: await store.openTable("experiments", EXP_SCHEMA, byValue("kind")),
     }))(), "テーブルの登録");
+    try { await migrateLegacyAke(store, state.t); state.migrateErr = null; }
+    catch (e) { console.warn(e); state.migrateErr = (e && (e.name ? e.name + ": " : "") + e.message) || String(e); toast("以前の保存データを移せませんでした。次に開いたときにもう一度試します：" + state.migrateErr); }
     state.ake = "ok";
     return true;
   } catch (e) {
@@ -148,6 +156,58 @@ async function openAke() {
     killAkeWorkers();
     return false;
   }
+}
+// One-time copy from the store written by Ake canary.6 (old file layout, which canary.7 cannot open).
+// The old store is read with the old library in ake-legacy/ and left in place untouched.
+// The proof that the copy finished is a marker row in the NEW store (experiments, id MIGRATION_MARK), written only
+// after the copied rows were committed. localStorage only caches it. Any failure leaves the marker unwritten, so the
+// next load tries again; the copy skips what is already there (symbol, experiment id, breadth), so a retry after a
+// partial copy never writes a row twice.
+const MIGRATION_MARK = "sys:ake-v2-migrated";
+async function legacyAkeExists() {
+  const root = await navigator.storage.getDirectory();
+  try { await root.getDirectoryHandle(AKE_LEGACY_DIR); return true; } catch (e) { if (e && e.name === "NotFoundError") return false; throw e; }
+}
+// Two tabs opening the new store for the first time must not both copy: the whole check, copy and marker commit run
+// under one origin-wide Web Lock, and the marker and destination are read again inside it.
+const MIGRATION_LOCK = "cts-ake-v2-migration";
+async function migrateLegacyAke(store, t) {
+  if (localStorage.getItem(AKE_MIGRATED)) return;
+  if (!navigator.locks) throw new Error("Web Locks が使えません");
+  await navigator.locks.request(MIGRATION_LOCK, { signal: AbortSignal.timeout(120000) }, () => migrateLegacyAkeLocked(store, t));
+}
+async function migrateLegacyAkeLocked(store, t) {
+  if (localStorage.getItem(AKE_MIGRATED)) return;
+  const cache = (n) => { try { localStorage.setItem(AKE_MIGRATED, n); } catch { } };
+  const mark = async (note) => { t.exps.append({ kind: "sys", id: MIGRATION_MARK, saved_ms: Date.now(), json: JSON.stringify({ note }) }); await store.commit(); cache(note); };
+  const cur = { symbols: await store.read("symbols"), experiments: await store.read("experiments"), breadth: await store.read("breadth") };
+  const m = cur.experiments.find((r) => r.id === MIGRATION_MARK);
+  if (m) { cache(m.json); return; }
+  if (!(await legacyAkeExists())) return mark("none");
+  setStatus("busy", "以前の保存データを移しています");
+  const before = (globalThis.__akeWorkers || []).length;
+  let old, data;
+  try {
+    const { Store: Old } = await within(10000, import("./ake-legacy/index-classic.js"), "以前の Ake の読み込み");
+    old = await within(20000, Old.open({ directory: AKE_LEGACY_DIR }), "以前のストアを開く処理");
+    for (const [n, sc] of Object.entries(LEGACY_SCHEMA)) await old.table(n, sc);
+    data = {}; for (const n of Object.keys(LEGACY_SCHEMA)) data[n] = await old.read(n);
+  } finally {
+    if (old) try { await within(5000, old.close(), "以前のストアを閉じる処理"); } catch (e) { console.warn(e); }
+    for (const w of (globalThis.__akeWorkers || []).splice(before)) try { w.terminate(); } catch { }
+  }
+  const haveSym = new Set(cur.symbols.map((r) => r.symbol)), haveId = new Set(cur.experiments.map((r) => r.id));
+  const by = {};
+  for (const r of data.prices) (by[r.symbol] ||= []).push(r);
+  const syms = Object.keys(by).filter((x) => !haveSym.has(x));
+  for (const sym of syms) t.prices.appendBatch({ ...colsOf(sym, by[sym]), symbol: by[sym].map(() => sym) });
+  for (const r of data.symbols) if (!haveSym.has(r.symbol)) t.meta.append(r);
+  if (data.breadth.length && !cur.breadth.length) t.breadth.appendBatch({ series: data.breadth.map(() => "breadth"), date: data.breadth.map((r) => r.date), b200: data.breadth.map((r) => r.b200), b50: data.breadth.map((r) => r.b50) });
+  const exps = data.experiments.filter((r) => !haveId.has(r.id));
+  for (const r of exps) t.exps.append({ kind: expKind(r.id), id: r.id, saved_ms: r.saved_ms, json: r.json });
+  await store.commit();
+  await mark(`${syms.length} symbols, ${exps.length} records`);
+  toast(`以前の保存データ（${syms.length} 銘柄、実験など ${exps.length} 件）を新しい保存形式に移しました`);
 }
 // Move a browser that saves in IndexedDB over to Ake. The IndexedDB copy is left in place as a backup.
 async function moveToAke() {
@@ -208,10 +268,10 @@ async function diagAke() {
     globalThis.__akeWorkerMode = await akeWorkerMode(); rows.push({ name: "Ake の Worker", ok: true, note: globalThis.__akeWorkerMode === "dedicated" ? "専用 Worker" : "SharedWorker" });
     let Store;
     if (!(await step("Ake の読み込み", async () => { ({ Store } = await import("./ake/index-classic.js")); }))) return;
-    if (!(await step("ストアを開く", async () => { store = await Store.open({ directory: "cts-lab-diag", autoCommitIntervalMs: 2000 }); }, 20000))) return;
+    if (!(await step("ストアを開く", async () => { store = await Store.open({ directory: "cts-lab-diag2" }); }, 20000))) return;
     let t;
-    if (!(await step("テーブルの登録", async () => { t = await store.table("probe", { d: "string", v: "float64" }); }))) return;
-    await step("書き込みと確定", async () => { t.append({ d: new Date().toISOString(), v: 1 }); await store.commit(); });
+    if (!(await step("テーブルの登録", async () => { t = await store.openTable("probe", { k: "string", d: "string", v: "float64" }, byValue("k")); }))) return;
+    await step("書き込みと確定", async () => { t.append({ k: "probe", d: new Date().toISOString(), v: 1 }); await store.commit(); });
     await step("読み出し", async () => { const r = await store.read("probe"); return r.length + " 行"; });
   } finally {
     if (store) try { await within(5000, store.close(), "閉じる処理"); } catch { }
@@ -302,13 +362,13 @@ const DB = {
   async saveBreadth(out) {
     if (state.backend === "ake") {
       await state.store.deleteWhere("breadth", () => true);
-      state.t.breadth.appendBatch({ date: out.map((r) => r.date), b200: out.map((r) => r.b200), b50: out.map((r) => r.b50) });
+      state.t.breadth.appendBatch({ series: out.map(() => "breadth"), date: out.map((r) => r.date), b200: out.map((r) => r.b200), b50: out.map((r) => r.b50) });
       await state.store.commit();
     } else if (state.backend === "idb") await idbTx(["breadth"], "readwrite", (tx) => { tx.objectStore("breadth").put({ key: "all", rows: out }); });
   },
   async putExps(list) {
     const recs = list.map((e) => { const { id, saved, ...rest } = e; return { id, saved_ms: +saved || Date.now(), json: JSON.stringify(rest) }; });
-    if (state.backend === "ake") { for (const r of recs) state.t.exps.append(r); await state.store.commit(); }
+    if (state.backend === "ake") { for (const r of recs) state.t.exps.append({ kind: expKind(r.id), ...r }); await state.store.commit(); }
     else if (state.backend === "idb") await idbTx(["exps"], "readwrite", (tx) => { for (const r of recs) tx.objectStore("exps").put(r); });
   },
   async deleteExp(id) {
@@ -389,7 +449,7 @@ async function loadAll() {
       if (br.length) state.breadth = toBreadth(br);
       const have = new Set(state.exps.map((e) => e.id));
       const haveR = new Set(state.rules.map((x) => x.id));
-      for (const r of ex) { try { if (String(r.id).startsWith("div:")) { const o = JSON.parse(r.json); if (o && o.sym && Array.isArray(o.divs)) state.divs[o.sym] = { divs: o.divs, saved: r.saved_ms }; } else if (String(r.id).startsWith("card:")) { const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!state.mycards.some((x) => x.id === o.id) && !RULES.check(o.rule).length) state.mycards.push(o); } else if (String(r.id).startsWith("rule:")) { if (!haveR.has(r.id)) { haveR.add(r.id); const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!RULES.check(o.rule).length) state.rules.push(o); } } else if (!have.has(r.id)) state.exps.push({ id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }); } catch { } }
+      for (const r of ex) { try { if (String(r.id).startsWith("sys:")) continue; if (String(r.id).startsWith("div:")) { const o = JSON.parse(r.json); if (o && o.sym && Array.isArray(o.divs)) state.divs[o.sym] = { divs: o.divs, saved: r.saved_ms }; } else if (String(r.id).startsWith("card:")) { const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!state.mycards.some((x) => x.id === o.id) && !RULES.check(o.rule).length) state.mycards.push(o); } else if (String(r.id).startsWith("rule:")) { if (!haveR.has(r.id)) { haveR.add(r.id); const o = { id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }; if (!RULES.check(o.rule).length) state.rules.push(o); } } else if (!have.has(r.id)) state.exps.push({ id: r.id, saved: r.saved_ms, ...JSON.parse(r.json) }); } catch { } }
       state.rules.sort((a, b) => b.saved - a.saved); renderStratOptions();
       state.exps.sort((a, b) => b.saved - a.saved);
     } catch (e) { console.error(e); state.loadErr = e.message; state.backend = "mem"; }
@@ -1048,10 +1108,11 @@ async function renderAkeInfo() {
   else if (b === "mem") lead = `このブラウザでは保存先を開けませんでした（${esc(state.loadErr || state.idbErr || state.akeErr || "")}）。保存なしで動いているので、取り込んだ銘柄や保存した実験はタブを閉じると消えます。「バックアップを書き出す」で手元に残せます。` + (state.canRetry ? `</p><p style="margin:8px 0 0"><button type="button" class="b" id="reopen">保存先をもう一度開く</button></p><p class="help" style="display:none">` : "");
   else {
     lead = "株価、ブレドス、保存した実験を、Parquet ファイル（OPFS）と Iceberg の目録（IndexedDB）として、このブラウザに保存しています。";
+    if (state.migrateErr) lead += `</p><p class="help" style="font-size:13px;color:var(--ink);margin:8px 0 0"><span class="badge wn">移行待ち</span> 以前の保存データをまだ移せていません（${esc(state.migrateErr)}）。以前のデータは消えていません。次に開いたときにもう一度試します。`;
     try {
       const st = await state.Store.storageStatus();
       const parts = [];
-      for (const t of ["prices", "symbols", "breadth", "experiments"]) { const v = await serial(() => state.store.snapshotVersions(t)); parts.push(`<span class="m">${t}</span> v${v.length ? v[v.length - 1] : "—"}`); }
+      for (const t of await serial(() => state.store.tables())) parts.push(`<span class="m">${esc(t)}</span>`);
       lead += `</p><dl class="kv" style="margin-top:8px"><dt>使用量</dt><dd class="n">${st.usageBytes != null ? (st.usageBytes / 1048576).toFixed(1) + " MB" : "不明"}</dd><dt>永続化</dt><dd>${st.persisted ? "あり" : "なし（容量が足りないとブラウザが消すことがあります）"}</dd><dt>テーブル</dt><dd>${parts.join("、")}</dd></dl><p class="help" style="display:none">`;
     } catch (e) { console.warn(e); }
   }
